@@ -16,6 +16,7 @@ from security.dongle import (
     CONFIG_PATH,
     verify_dongle,
     reset_dongle,
+    get_dev_mode,
 )
 
 from security.face_recognition import (
@@ -67,6 +68,9 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Secure Messenger")
 
+    # Check dev_mode once at startup
+    dev_mode = get_dev_mode()
+
     while True:
         # ==================================
         # LOGIN WINDOW
@@ -84,6 +88,15 @@ def main():
             continue
 
         username = authenticated_user.username
+
+        # ==================================
+        # DEV MODE: Skip device registration checks
+        # ==================================
+        if dev_mode:
+            print("[DEV MODE] Skipping USB and face verification")
+            window = MainWindow(username)
+            window.show()
+            return app.exec()
 
         # ==================================
         # CHECK DEVICE REGISTRATION

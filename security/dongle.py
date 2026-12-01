@@ -314,6 +314,17 @@ def update_display_name(display_name):
     return True
 
 
+def get_dev_mode():
+    """Read dev_mode from device config. Returns True if dev_mode enabled."""
+    if not CONFIG_PATH.exists():
+        return False
+    try:
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return bool(config.get("dev_mode", False))
+    except Exception:
+        return False
+
+
 def get_dongle_secret():
 
     if not CONFIG_PATH.exists():

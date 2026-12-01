@@ -3,6 +3,7 @@ import sqlite3
 import hashlib
 import hmac
 import secrets
+import threading
 
 from pathlib import Path
 
@@ -19,17 +20,51 @@ DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "secure_messenger.db"
 
 
+# Thread lock for SQLite connection serialization
+_db_lock = threading.Lock()
+
+
 def get_connection():
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    connection = sqlite3.connect(DB_PATH)
+    # check_same_thread=False allows cross-thread access (protected by _db_lock)
+    connection = sqlite3.connect(DB_PATH, check_same_thread=False)
 
     connection.row_factory = sqlite3.Row
 
     connection.execute("PRAGMA foreign_keys = ON")
 
     return connection
+
+
+def get_connection_threadsafe():
+    """Get a thread-safe connection with automatic locking.
+
+    Usage:
+        with get_connection_threadsafe() as conn:
+            conn.execute(...)
+
+    Returns context manager that acquires _db_lock.
+    """
+    return _DBConnectionContext()
+
+
+class _DBConnectionContext:
+    """Context manager for thread-safe database access."""
+
+    def __enter__(self):
+        _db_lock.acquire()
+        self.conn = get_connection()
+        return self.conn
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is None:
+            self.conn.commit()
+        else:
+            self.conn.rollback()
+        self.conn.close()
+        _db_lock.release()
 
 
 # ==================================

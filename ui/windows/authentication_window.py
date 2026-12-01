@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 
-from security.dongle import verify_dongle
+from security.dongle import verify_dongle, get_dev_mode
 from security.face_recognition import FaceVerification
 
 
@@ -90,6 +90,24 @@ class AuthenticationWindow(QDialog):
 
     def authenticate_device(self):
 
+        # Check dev_mode
+        if get_dev_mode():
+            # Dev mode: auto-accept without hardware checks
+            if CONFIG_PATH.exists():
+                config = json.loads(
+                    CONFIG_PATH.read_text(encoding="utf-8")
+                )
+                self.display_name = config.get("display_name", "Dev User")
+            else:
+                self.display_name = "Dev User"
+            
+            self.authenticated_name = self.display_name
+            self.status_label.setText(
+                f"[DEV MODE] Auto-authenticated as {self.display_name}"
+            )
+            self.accept()
+            return
+
         # 1. Verifikasi USB Dongle
 
         try:
@@ -139,6 +157,10 @@ class AuthenticationWindow(QDialog):
             self.timer.start(30)
 
         except Exception as error:
+            # Pastikan cleanup jika start_camera gagal
+            if self.verifier:
+                self.verifier.stop_camera()
+                self.verifier = None
             self.reject_authentication(str(error))
 
     def update_frame(self):

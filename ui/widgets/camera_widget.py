@@ -12,10 +12,28 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QSizePolicy,
 )
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QThread
 from PySide6.QtGui import QImage, QPixmap
 
 from security.face_recognition import FaceEnrollment
+
+
+class TrainingWorker(QThread):
+    """Worker thread for LBPH face model training."""
+    
+    training_completed = Signal()
+    training_failed = Signal(str)
+
+    def __init__(self, enrollment):
+        super().__init__()
+        self.enrollment = enrollment
+
+    def run(self):
+        try:
+            self.enrollment.train_model()
+            self.training_completed.emit()
+        except Exception as error:
+            self.training_failed.emit(str(error))
 
 
 class CameraWidget(QDialog):
@@ -484,45 +502,60 @@ class CameraWidget(QDialog):
     # =========================
 
     def train_model(self):
+        """Start model training in background thread to avoid blocking GUI."""
+        
+        # Disable buttons during training
+        self.train_button.setEnabled(False)
+        self.train_button.setText("⏳  Training...")
+        self.capture_button.setEnabled(False)
+        
+        self.set_status(
+            "Training face model... Please wait.",
+            "blue"
+        )
 
-        try:
-            self.enrollment.train_model()
+        # Create and start worker thread
+        self._training_worker = TrainingWorker(self.enrollment)
+        self._training_worker.training_completed.connect(self._on_training_completed)
+        self._training_worker.training_failed.connect(self._on_training_failed)
+        self._training_worker.finished.connect(self._training_worker.deleteLater)
+        self._training_worker.start()
 
-            self.timer.stop()
-            self.enrollment.stop_camera()
-            self.camera_active = False
+    def _on_training_completed(self):
+        """Handle successful training completion."""
+        self.set_status(
+            "Face enrollment completed successfully.",
+            "green"
+        )
 
-            self.camera_indicator.setText("● ENROLLMENT COMPLETED")
-            self.camera_indicator.setStyleSheet(
-                "color: #4ade80; font-size: 11px; font-weight: 700;"
-            )
+        QMessageBox.information(
+            self,
+            "Training Successful",
+            "Face recognition model saved successfully."
+        )
 
-            self.start_button.setEnabled(False)
-            self.capture_button.setEnabled(False)
-            self.train_button.setEnabled(False)
+        # Emit signal to notify that enrollment is completed
+        self.enrollment_completed.emit()
+        # Accept the dialog to close it
+        self.accept()
 
-            self.set_status(
-                "Face enrollment completed successfully.",
-                "green"
-            )
-
-            QMessageBox.information(
-                self,
-                "Training Successful",
-                "Face recognition model saved successfully."
-            )
-
-            # Emit signal to notify that enrollment is completed
-            self.enrollment_completed.emit()
-            # Accept the dialog to close it
-            self.accept()
-
-        except Exception as error:
-            QMessageBox.critical(
-                self,
-                "Training Failed",
-                str(error)
-            )
+    def _on_training_failed(self, error_msg):
+        """Handle training failure."""
+        QMessageBox.critical(
+            self,
+            "Training Failed",
+            error_msg
+        )
+        
+        # Re-enable buttons for retry
+        self.train_button.setEnabled(True)
+        self.train_button.setText("✓  Train Face Model")
+        self.capture_button.setEnabled(True)
+        
+        self.set_status(
+            "Training failed. You can retry.",
+            "red"
+        )
 
     # =========================
     # HELPERS
@@ -574,4 +607,10 @@ class CameraWidget(QDialog):
     def closeEvent(self, event):
 
         self.stop_camera()
+        
+        # Stop training worker if running
+        if hasattr(self, '_training_worker') and self._training_worker.isRunning():
+            self._training_worker.terminate()
+            self._training_worker.wait(1000)
+        
         event.accept()

@@ -688,15 +688,13 @@ class RegisterWindow(QDialog):
     # ==================================
 
     def open_face_enrollment(self):
-        # Sembunyikan RegisterWindow saat Face Enrollment berjalan agar tidak
-        # menutupi atau mengganggu tampilan kamera.
-        self.hide()
-
-        # Buat CameraWidget tanpa parent agar menjadi top-level window
-        # mandiri, bukan child dari RegisterWindow/LoginWindow.
+        # Buat CameraWidget sebagai top-level window independen dengan
+        # ApplicationModal modality agar RegisterWindow tidak bisa diinteraksi
+        # tapi tetap terlihat di background (tidak di-hide).
         self.camera_window = CameraWidget(self.created_display_name, None)
         self.camera_window.setWindowTitle("Face Enrollment")
         self.camera_window.resize(1000, 720)
+        self.camera_window.setWindowModality(Qt.WindowModality.ApplicationModal)
 
         # Hubungkan sinyal enrollment_completed SATU KALI saja.
         self.camera_window.enrollment_completed.connect(self.on_face_enrollment_completed)
@@ -704,12 +702,11 @@ class RegisterWindow(QDialog):
         # Jalankan sebagai modal dialog independen
         result = self.camera_window.exec()
 
-        # Tampilkan kembali RegisterWindow setelah Face Enrollment selesai
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        # CameraWidget sudah handle cleanup di closeEvent/accept/reject.
+        # RegisterWindow tidak perlu hide/show manual.
 
         # Panggil callback hanya jika belum di-trigger oleh sinyal
+        # (fallback jika signal tidak sempat diproses sebelum exec() return).
         if result == QDialog.DialogCode.Accepted and not self.face_enrolled:
             self.on_face_enrollment_completed()
 

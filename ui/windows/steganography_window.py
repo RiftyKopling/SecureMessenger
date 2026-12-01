@@ -67,8 +67,8 @@ class SteganographyWindow(QDialog):
         super().__init__(parent)
 
         self.setWindowTitle("Image Steganography")
-        self.resize(900, 700)
-        self.setMinimumSize(800, 600)
+        self.setMinimumSize(900, 750)
+        # setFixedSize(900, 700)  # Hilang: biar bisa di-resize jika kontennya banyak
 
         self._encode_path = None
         self._decode_path = None

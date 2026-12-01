@@ -51,6 +51,16 @@ class VoiceRecorder(QObject):
         self._elapsed_ms = 0
         self._max_duration_ms = 5 * 60 * 1000  # 5 minutes max
 
+        # Connect recorder error signal for immediate error detection
+        self._recorder.errorOccurred.connect(self._on_recorder_error)
+
+    def _on_recorder_error(self, error, error_string):
+        """Handle recorder errors immediately via signal."""
+        if error != QMediaRecorder.Error.NoError and self._is_recording:
+            self._is_recording = False
+            self._duration_timer.stop()
+            self.error_occurred.emit(f"Recording error: {error_string}")
+
     def start_recording(self):
         """Start recording audio from microphone."""
         if self._is_recording:
@@ -74,8 +84,8 @@ class VoiceRecorder(QObject):
         # Set output location
         self._recorder.setOutputLocation(QUrl.fromLocalFile(str(self._output_file)))
         
-        # Set quality/encoding
-        self._recorder.setQuality(QMediaRecorder.Quality.HighQuality)
+        # Set quality/encoding (LowQuality untuk hemat ukuran file dan bandwidth)
+        self._recorder.setQuality(QMediaRecorder.Quality.LowQuality)
 
         # Start recording
         self._recorder.record()

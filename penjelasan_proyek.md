@@ -4,180 +4,267 @@
 
 Proyek ini dibuat untuk memenuhi **Tugas Akhir mata kuliah Kriptografi**. Tujuannya adalah membangun aplikasi chat desktop yang **benar-benar berjalan antar komputer** dalam jaringan lokal (LAN), sekaligus mendemonstrasikan berbagai teknik kriptografi klasik dan modern dalam satu sistem terpadu.
 
-Setiap komponen dirancang untuk menunjukkan **satu teknik kriptografi spesifik**: autentikasi dongle, biometrik wajah, hashing password, enkripsi pesan (klasik + modern), enkripsi file, enkripsi kolom database, steganografi gambar, dan integritas data berbasis hash chain (blockchain sederhana).
+Setiap komponen dirancang untuk menunjukkan **satu teknik kriptografi spesifik**: autentikasi dongle, biometrik wajah, hashing password, enkripsi pesan (klasik + modern), enkripsi file, enkripsi kolom database, steganografi gambar, dan pertukaran kunci X25519.
 
 ## 2. Persyaratan Tugas & Pemenuhannya
 
 | Persyaratan Tugas | Implementasi pada Proyek |
 | :--- | :--- |
-| Login biometrik + hanya bisa dihidupkan dengan dongle | Verifikasi wajah LBPH (OpenCV) + validasi serial flashdisk & file `dongle.key`. Kunci enkripsi (`keys.enc`) hanya bisa dibuka dengan isi dongle |
-| Login aplikasi menggunakan algoritma kriptografi | Password di-hash dengan **PBKDF2-HMAC-SHA256 + salt acak** (berbasis SHA-256) |
-| Pesan teks dienkripsi (algoritma modern & klasik) | **Super enkripsi**: Vigenère (klasik) lalu Fernet/AES (modern). Ciphertext ditampilkan di UI |
-| Pesan file dienkripsi berbeda dari teks | File dienkripsi dengan AES-GCM, kunci terpisah dari pesan teks |
-| Pesan penting dienkripsi di database | Kolom `isi_pesan` di SQLite selalu berisi ciphertext |
-| Pesan gambar diamankan dengan steganografi | Teks dienkripsi dulu, lalu disisipkan ke piksel gambar PNG (LSB) |
-| Aset penting diamankan dengan blockchain sederhana | Log aktivitas (pengirim, waktu, hash pesan) dirantai dengan SHA-256 dan dapat diverifikasi |
-| Laporan & presentasi | Dokumen ini + demo aplikasi pada 4 pertemuan terakhir |
+| Login biometrik + hanya bisa dihidupkan dengan dongle | Verifikasi wajah LBPH (OpenCV) + validasi serial flashdisk & file `dongle.key` (SHA-256). Kunci sesi diturunkan dari X25519 key exchange. |
+| Login aplikasi menggunakan algoritma kriptografi | Password di-hash dengan **Scrypt (N=2¹⁴, r=8, p=1, dklen=64)** + salt acak 16 byte. Verifikasi `hmac.compare_digest`. |
+| Pesan teks dienkripsi (algoritma modern & klasik) | **Super enkripsi**: Vigenère (klasik, kunci `KRIPTOGRAFI`) lalu AES-256-GCM (modern). Kunci AES dari shared secret X25519 + HKDF. Ciphertext ditampilkan di UI (prefix `SM2:`). |
+| Pesan file dienkripsi berbeda dari teks | File dienkripsi dengan **ChaCha20-Poly1305**, kunci per-file dari HKDF (salt acak 16 byte). Prefix `SF1:`. |
+| Pesan penting dienkripsi di database | Kolom `ciphertext` di SQLite selalu berisi ciphertext. Database lokal di client (`data/secure_messenger.db`). |
+| Pesan gambar diamankan dengan steganografi | Teks dienkripsi AES-256-GCM (kunci dari Scrypt password), lalu disisipkan ke piksel PNG (LSB, header 32-bit). Prefix `STG1:`. |
+| Aset penting diamankan dengan blockchain sederhana | **BELUM DIIMPLEMENTASIKAN** (rencana: hash chain di `server/blockchain.py`). |
+| Laporan & presentasi | Dokumen ini + demo aplikasi pada pertemuan terakhir. |
 
 ## 3. Arsitektur Sistem
 
 Arsitektur **client–server terpusat** pada **jaringan lokal (LAN)**.
 
 ```
-+----------------+        WebSocket (LAN)        +----------------------+
-|  Client A      | <--------------------------> |  Server (Ubuntu VM)  |
-|  (PySide6)     |                              |  - WebSocket server  |
-+----------------+                              |  - SQLite (cipher)   |
-                                                |  - Hash chain log    |
-+----------------+        WebSocket (LAN)        |                      |
-|  Client B      | <--------------------------> |                      |
-|  (PySide6)     |                              +----------------------+
++----------------+        TCP (JSON line, port 5000)        +----------------------+
+|  Client A      | <--------------------------------------> |  Server (Ubuntu VM)  |
+|  (PySide6)     |                                          |  - TCP server        |
++----------------+                                          |  - Broadcast msg     |
+                                                          |  - Public key relay  |
++----------------+        TCP (JSON line, port 5000)        |  - User registry     |
+|  Client B      | <--------------------------------------> |                      |
+|  (PySide6)     |                                          +----------------------+
 +----------------+
 ```
 
-- **Server**: Ubuntu Server di **VirtualBox** (Bridged Adapter) lewat **hotspot HP**, sehingga punya IP sendiri di jaringan.
-- **Client**: aplikasi desktop PySide6 di Windows (serial dongle dibaca dengan perintah `vol`).
-- **Enkripsi dilakukan di sisi client**. Server hanya menerima, menyimpan, dan meneruskan **ciphertext**. Kunci tidak pernah ada di server.
+- **Server**: Ubuntu Server di **VirtualBox** (Bridged Adapter) lewat **hotspot HP**, menjalankan `server.py` (raw TCP, port 5000). IP server dikonfigurasi di `config/server_config.json` (contoh: `192.168.1.7:5000`).
+- **Client**: Aplikasi desktop PySide6 di Windows (serial dongle dibaca via Windows API `GetVolumeInformationW`).
+- **Enkripsi dilakukan di sisi client**. Server hanya menerima, menyimpan (tidak ada DB di server), dan meneruskan **ciphertext**. Kunci tidak pernah ada di server.
+- **Pertukaran kunci**: X25519 (ECDH). Setiap client punya key pair persisten di `config/identity_keys/<hash>.key`. Public key dikirim ke server, server relay ke peer lain. Shared secret → HKDF(SHA-256, salt=sorted_usernames, info="SecureMessenger:Text:v2") → AES-256-GCM key.
 
 ## 4. Teknologi yang Digunakan
 
 | Komponen | Teknologi |
 | :--- | :--- |
-| Antarmuka desktop | PySide6 |
+| Antarmuka desktop | PySide6 (Qt 6) |
 | Verifikasi wajah | OpenCV contrib (LBPH Face Recognizer) |
-| Enkripsi pesan & file | `cryptography` (Fernet, AES-GCM) |
-| Cipher klasik | Vigenère (implementasi mandiri) |
-| Hash password & derivasi kunci | `hashlib.pbkdf2_hmac` (SHA-256) |
+| Enkripsi pesan teks | `cryptography` (AES-256-GCM), Vigenère mandiri |
+| Enkripsi file | `cryptography` (ChaCha20-Poly1305) |
+| Hash password & KDF | `hashlib.scrypt` (N=16384, r=8, p=1) + HKDF (SHA-256) |
 | Steganografi | Pillow + NumPy (LSB) |
-| Hash chain | SHA-256 (implementasi mandiri) |
-| Database | SQLite |
-| Komunikasi jaringan | WebSocket (`websockets`) |
+| Key exchange | X25519 (ECDH) via `cryptography.hazmat.primitives.asymmetric.x25519` |
+| Database | SQLite (lokal, `data/secure_messenger.db`) |
+| Komunikasi jaringan | Raw TCP socket (JSON line-based, newline delimiter) |
 | Server | Ubuntu Server di VirtualBox (Bridged Adapter) |
 | Jaringan | Hotspot HP |
+| Dongle (USB) | Windows API `kernel32.GetVolumeInformationW` + `dongle.key` (32 byte random) |
 
 ## 5. Alur Penggunaan Aplikasi
 
-1. Pengguna mencolokkan flashdisk dongle.
-2. Aplikasi memeriksa **serial number** flashdisk dan file `dongle.key`.
-3. Kamera aktif dan meminta verifikasi wajah. Pengguna menekan SPACE.
-4. Jika wajah cocok (jarak di bawah threshold) dan dongle valid, pengguna memasukkan password.
-5. Password diverifikasi (PBKDF2 + salt). Jika benar, `keys.enc` dibuka dengan kunci turunan dari dongle, dan jendela chat terbuka.
-6. Pengguna menghubungkan client ke server dengan memasukkan IP (`192.168.x.x:8765`).
-7. Pesan dienkripsi di client (Vigenère lalu Fernet), ciphertext dikirim ke server, lalu diteruskan ke client lain.
-8. Client penerima mendekripsi dan menampilkan pesan asli.
-9. Selama aplikasi berjalan, sistem memeriksa dongle setiap beberapa detik. Jika dicabut, kunci dihapus dari memori dan aplikasi terkunci.
+1. **Registrasi awal (sekali)**:
+   - `python setup_dongle.py` → colok flashdisk → tulis `dongle.key` (32 byte random) + simpan serial ke `config/device_config.json` (SHA-256 hash kunci).
+   - `python train_wajah.py` → latih LBPH dari `dataset/user1/` → hasil `models/face_model.yml` + `models/face_labels.json`.
+   - Jalankan `main.py` → `LoginWindow` → daftar username/password (disimpan ke SQLite `users` table, hash Scrypt).
+
+2. **Login harian**:
+   - Buka aplikasi → `LoginWindow`: masukkan username/password (verifikasi Scrypt vs SQLite).
+   - Cek dongle: baca serial flashdisk + hash `dongle.key` → cocokkan dengan `config/device_config.json`.
+   - Verifikasi wajah: kamera aktif, tekan SPACE → LBPH distance ≤ threshold (default 70).
+   - Jika semua valid → buka `MainWindow` → konek ke server (IP dari `config/server_config.json`).
+
+3. **Chat**:
+   - Server mengirim daftar user online (`type: users`).
+   - Pilih kontak → X25519 public key exchange otomatis via server relay.
+   - Shared key established → `key_established` signal → load history dari SQLite lokal (dekripsi dengan shared key).
+   - Kirim pesan: Vigenère → AES-GCM → Base64 (`SM2:...`) → TCP JSON → server broadcast → penerima dekripsi.
+
+4. **Monitoring dongle**: `verify_dipanggil` saat login; pemantauan berkala belum diimplementasikan di GUI (ada di `app.py` CLI loop).
 
 ## 6. Modul Kriptografi & Cara Kerjanya
 
 ### 6.1 Verifikasi Dongle & Pengunci Kunci
-- Serial number flashdisk dibaca dengan `vol` dan dicocokkan dengan `config.json`. File `dongle.key` harus ada.
-- Kunci enkripsi disimpan di `keys.enc` (terenkripsi), **bukan** file teks biasa. Kunci pembukanya diturunkan (PBKDF2) dari isi `dongle.key` + serial flashdisk.
-- Akibatnya, tanpa dongle yang benar, aplikasi secara kriptografis tidak bisa mendekripsi apa pun, bukan sekadar "dicek lalu diizinkan".
+- `security/dongle.py`: Windows API `GetLogicalDrives` + `GetDriveTypeW` (DRIVE_REMOVABLE=2) + `GetVolumeInformationW` untuk serial number.
+- Registrasi (`register_dongle`): generate 32 byte random → tulis ke flashdisk `dongle.key` → simpan `volume_serial`, `key_sha256`, `display_name` ke `config/device_config.json`.
+- Verifikasi (`verify_dongle`): cari removable drive dengan serial cocok → baca `dongle.key` → SHA-256 → bandingkan dengan `key_sha256` (constant-time `secrets.compare_digest`).
+- `get_dongle_secret()`: mengembalikan 32 byte secret key dari USB (digunakan untuk... saat ini belum dipakai di key exchange, X25519 mandiri).
 
 ### 6.2 Login Biometrik
-**LBPH Face Recognizer** (OpenCV). Model dilatih dari dataset wajah pengguna (`trainer.yml`). Jarak di bawah threshold (disarankan 45–50, disesuaikan dengan pencahayaan) dianggap cocok.
+- **Enrollment** (`FaceEnrollment`): 10 sampel wajah (Haar cascade deteksi → resize 200×200 → equalizeHist) → LBPH train → simpan `models/face_model.yml` + `models/face_labels.json` (label "1" → display_name).
+- **Verification** (`FaceVerification`): threshold default 70. Deteksi wajah → resize 200×200 → equalizeHist → `recognizer.predict()` → jarak ≤ threshold & label dikenal → valid.
 
 ### 6.3 Login Password
-Password tidak disimpan asli. Disimpan `salt` acak (16 byte) dan `hash = PBKDF2-HMAC-SHA256(password, salt, 200000 iterasi)` di `user.json`. Verifikasi dilakukan dengan membandingkan hash (`hmac.compare_digest`).
+- `database/db.py`: `hash_password()` → `hashlib.scrypt(password, salt, n=2**14, r=8, p=1, dklen=64)`.
+- `create_user()`: simpan `username`, `password_hash` (64 byte), `password_salt` (16 byte) ke tabel `users`.
+- `authenticate_user()`: hitung ulang hash dengan salt tersimpan → `hmac.compare_digest` vs DB.
 
 ### 6.4 Enkripsi Pesan Teks (Super Enkripsi)
-1. **Vigenère** (klasik): huruf pada teks digeser sesuai kunci. Karakter non-huruf dibiarkan.
-2. **Fernet** (modern, AES-128-CBC + HMAC): hasil Vigenère dienkripsi lagi, menghasilkan ciphertext Base64.
-
-Dekripsi dilakukan terbalik (Fernet lalu Vigenère). UI menampilkan ciphertext di bawah bubble chat sebagai bukti.
+`security/encryption.py` → class `TextEncryption`:
+1. **Vigenère** (klasik): kunci `KRIPTOGRAFI`, hanya huruf A-Z/a-z digeser, non-huruf biarkan.
+2. **AES-256-GCM** (modern): `cryptography.hazmat.primitives.ciphers.aead.AESGCM`.
+   - Shared key 32 byte dari X25519+HKDF (lihat 6.7).
+   - Nonce 12 byte random (`secrets.token_bytes`).
+   - AAD = `b"SecureMessenger:Text:v2"`.
+   - Format output: `SM2:` + Base64(nonce || ciphertext+tag).
+3. **Dekripsi**: Base64 decode → split nonce/ciphertext → AES-GCM decrypt (verify tag) → Vigenère decrypt.
 
 ### 6.5 Enkripsi File
-File dibaca biner dan dienkripsi dengan **AES-GCM** (kunci terpisah dari pesan teks, nonce acak 12 byte di depan data). Dikirim lewat WebSocket sebagai Base64. Penerima mendekripsi sebelum menyimpan. Batas ukuran file demo: 5 MB.
+`security/file_encryption.py` → class `FileEncryption`:
+- **ChaCha20-Poly1305** (lebih cepat di CPU non-AESNI).
+- Per-file: salt 16 byte random → HKDF(SHA-256, length=32, salt, info="SecureMessenger:File:v1") → file_key.
+- Nonce 12 byte random.
+- Plaintext = `len(filename) (2 byte BE) || filename (UTF-8) || file_data`.
+- AAD = `b"SecureMessenger:File:v1"`.
+- Format output: `SF1:` + Base64(salt || nonce || ciphertext+tag).
+- Batas ukuran: 700 KB (karena server JSON line limit ~1M char).
 
 ### 6.6 Enkripsi Kolom Database
-Kolom `isi_pesan` di SQLite selalu berisi ciphertext. Saat demo, tunjukkan isi tabel di server: tidak ada teks asli. Dekripsi hanya terjadi di client.
+- SQLite lokal (`data/secure_messenger.db`):
+  - `messages`: `id, sender, recipient, ciphertext (SM2:...), created_at`
+  - `media_messages`: `id, sender, recipient, filename, ciphertext (SF1:...), metadata (JSON), created_at`
+  - `users`: `id, username, password_hash, password_salt, created_at, role, is_active`
+- Semua `ciphertext` selalu bentuk terenkripsi. Dekripsi hanya di client saat load history.
 
 ### 6.7 Steganografi Gambar
-Teks dienkripsi (6.4), diubah menjadi bit, lalu disisipkan ke bit paling rendah (LSB) kanal piksel gambar. Aturan:
-- Gambar harus disimpan/dikirim sebagai **PNG** (JPEG merusak LSB).
-- Payload diawali **header panjang 32-bit** agar ekstraksi tahu kapan berhenti.
-- Penerima mengekstrak bit, lalu mendekripsi.
+`security/steganography.py`:
+- **Carrier**: PNG only (lossless).
+- **Enkripsi payload**: AES-256-GCM, kunci dari Scrypt(password, salt 16 byte, N=32768, r=8, p=1).
+- **Embedding**: LSB (1 bit per channel RGB) → 3 bit per pixel.
+- **Header**: 32-bit big-endian panjang payload (byte) di 32 bit pertama.
+- **Format output**: `STG1:` + Base64(PNG bytes).
+- **Ekstraksi**: baca 32 bit header → hitung payload bits → ekstrak LSB → decrypt AES-GCM.
 
-### 6.8 Hash Chain (Blockchain Sederhana)
-Setiap aktivitas (kirim pesan/file/gambar) dicatat sebagai blok:
-`{index, timestamp, data, prev_hash, hash}`
-- `data` berisi `{type, sender, msg_hash}` dengan `msg_hash = SHA-256(ciphertext)`.
-- `hash = SHA-256(index + timestamp + data + prev_hash)`.
-- Verifikasi: hitung ulang hash tiap blok dan cek `prev_hash`-nya.
-- Client menyimpan **hash blok terakhir** secara lokal. Jika rantai di server diubah lalu dihitung ulang seluruhnya, hash akhir akan berbeda dan terdeteksi.
+### 6.8 Pertukaran Kunci X25519 (Key Exchange)
+`security/identity_keys.py` + `network/client.py`:
+- Setiap user: X25519 key pair persisten di `config/identity_keys/<sha256(username)>.key` (PKCS#8 PEM).
+- Koneksi server: kirim `{"type": "register", "username"}` → server ack → kirim `{"type": "public_key", "public_key": base64}`.
+- Server relay public key ke semua user online (`type: public_key, username, public_key`).
+- Penerima: `X25519PrivateKey.exchange(peer_public_key)` → shared secret 32 byte.
+- HKDF: salt = SHA-256(sorted(username1 + "|" + username2)), info = `b"SecureMessenger:Text:v2"`, length=32 → shared AES key.
+- Key disimpan di `MessengerClient.shared_keys[peer_username]`.
+
+### 6.9 Hash Chain (Blockchain Sederhana)
+**BELUM DIIMPLEMENTASIKAN**. Rencana:
+- Tabel `chain` di server: `idx, timestamp, data_json, prev_hash, hash`.
+- Blok 0 (genesis): `data={}, prev_hash="0"`.
+- Setiap pesan: `data={"type":..., "sender":..., "msg_hash":sha256(ciphertext)}`.
+- `hash = sha256(idx + timestamp + canonical_json(data) + prev_hash)`.
+- Client simpan `hash` blok terakhir di `head.txt` lokal untuk deteksi tampering.
 
 ## 7. Struktur Proyek
 
 ```
-proyek-kriptografi/
-├── AGENTS.md              # Aturan untuk AI agent
-├── PROTOCOL.md            # Format pesan, tabel DB, format blok
-├── penjelasan_proyek.md   # Dokumen ini
-├── requirements.txt
-├── client/
-│   ├── main.py            # Entry point PySide6
-│   ├── auth.py            # Verifikasi dongle + wajah + password
-│   ├── crypto_utils.py    # Vigenere, Fernet, AES-GCM, PBKDF2, steganografi
-│   ├── network.py         # WebSocket client (QThread)
-│   └── ui_main.py         # Jendela utama chat
-├── server/
-│   ├── server.py          # WebSocket server
-│   ├── blockchain.py      # Hash chain
-│   └── db_server.py       # SQLite server
-├── tools/
-│   ├── make_keys.py       # Buat keys.enc dari dongle (sekali jalan)
-│   ├── make_user.py       # Buat user.json (salt + hash password)
-│   └── train_face.py      # Latih trainer.yml dari dataset/
-├── dataset/               # Foto wajah pengguna
-├── trainer.yml            # Model wajah
-├── config.json            # Serial dongle, threshold, dev_mode
-├── user.json              # username, salt, hash
-├── keys.enc               # Kunci terenkripsi (dibuka dengan dongle)
-└── dongle.key             # File kunci pada flashdisk
+ProyekKripto/
+├── AGENTS.md                    # Aturan untuk AI agent
+├── PROTOCOL.md                  # Format pesan TCP JSON, tabel DB, format blok (rencana)
+├── penjelasan_proyek.md         # Dokumen ini
+├── CLAUDE.md                    # Guidelines coding
+├── README.md                    # Pandai install & jalan (lama)
+├── requirements.txt             # Dependencies
+├── req.txt                      # Dependencies (sama)
+├── config.json                  # LEGACY: {"serial": "..."} dari setup_dongle.py lama
+├── trainer.yml                  # Model wajah lama (root, dipakai app.py)
+├── main.py                      # Entry point PySide6 (login → face → chat)
+├── app.py                       # CLI lama (dongle + face + monitor loop)
+├── server.py                    # TCP server lama (port 5000, threading)
+├── setup_dongle.py              # Daftar USB → config.json (root) + dongle.key
+├── train_wajah.py               # Latih LBPH → trainer.yml (root)
+├── test_*.py                    # Unit test face, file, network
+├── config/                      # KONFIGURASI AKTIF
+│   ├── device_config.json       # Dongle: version, display_name, volume_serial, key_filename, key_sha256
+│   ├── server_config.json       # Server: host, port
+│   ├── identity_keys/           # X25519 private keys (PKCS#8 PEM, nama file = sha256(username))
+│   └── text_message.key         # (unused?)
+├── database/                    # SQLite lokal
+│   ├── db.py                    # Init, CRUD, hash password
+│   ├── models.py                # Dataclass User
+│   └── __init__.py
+├── network/                     # Komunikasi jaringan
+│   ├── client.py                # MessengerClient (QObject, signals, TCP, X25519)
+│   ├── server.py                # (Kosong/placeholder)
+│   ├── server_config.py         # Load config/server_config.json
+│   ├── protocol.py              # (Kosong)
+│   └── __init__.py
+├── registration/                # CLI registrasi
+│   ├── register.py              # Pilih USB → register_dongle
+│   └── __init__.py
+├── security/                    # Semua kriptografi
+│   ├── dongle.py                # Windows API USB, SHA-256, verify/register/reset
+│   ├── face_recognition.py      # LBPH enroll/verify, Haar cascade
+│   ├── encryption.py            # Vigenère + AES-GCM (TextEncryption)
+│   ├── file_encryption.py       # ChaCha20-Poly1305 + HKDF (FileEncryption)
+│   ├── steganography.py         # LSB PNG + AES-GCM + Scrypt
+│   ├── identity_keys.py         # Load/create X25519 persistent key pair
+│   ├── key_manager.py           # (Kosong/placeholder)
+│   ├── voice_recorder.py        # (Voice note recording)
+│   └── __init__.py
+├── ui/                          # PySide6 GUI
+│   ├── widgets/
+│   │   ├── chat_widget.py       # Chat area, bubbles, file/voice note UI
+│   │   ├── message_bubble.py    # Text bubble
+│   │   ├── voice_note_bubble.py # Voice note player UI
+│   │   ├── camera_widget.py     # Face verification camera feed
+│   │   └── __init__.py
+│   ├── windows/
+│   │   ├── login_window.py      # Username/password login
+│   │   ├── register_window.py   # Register user (dongle + face)
+│   │   ├── authentication_window.py # Face verification (SPACE to verify)
+│   │   ├── main_window.py       # Chat utama (sidebar kontak, chat area)
+│   │   ├── steganography_window.py # Encode/decode stego PNG
+│   │   └── __init__.py
+│   └── __init__.py
+├── training/                    # Training scripts
+│   └── train_wajah.py           # (Duplicate dari root?)
+├── models/                      # Model wajah AKTIF
+│   ├── face_model.yml           # LBPH model
+│   └── face_labels.json         # {"1": "display_name"}
+├── data/                        # Data runtime
+│   ├── faces/                   # Face enrollment samples
+│   └── secure_messenger.db      # SQLite database
+└── dataset/                     # Dataset wajah untuk training awal
+    └── user1/                   # Foto user1 (5-10 file)
 ```
 
 ## 8. Alur Demo Presentasi
 
 1. Nyalakan **hotspot HP**.
 2. Nyalakan laptop server, jalankan VirtualBox Ubuntu Server (Bridged Adapter).
-3. Catat IP Ubuntu (`ip a`), jalankan `server.py`.
-4. Nyalakan laptop client, buka aplikasi.
-5. **Dongle**: coba tanpa flashdisk, aplikasi menolak.
-6. **Wajah**: coba wajah lain, ditolak.
-7. Login dengan password (PBKDF2 + salt).
-8. Hubungkan client ke IP server.
-9. Kirim pesan, tunjukkan **ciphertext** di UI dan di database.
-10. Kirim file, tunjukkan file terenkripsi.
-11. Sisipkan pesan ke gambar, buka gambar hasil, ekstrak pesan.
-12. Buka panel **hash chain**, tunjukkan verifikasi berhasil.
-13. Ubah satu blok secara manual, verifikasi gagal.
-14. Cabut dongle saat aplikasi berjalan, aplikasi terkunci.
+3. Catat IP Ubuntu (`ip a`), update `config/server_config.json` jika perlu, jalankan `python server.py` (port 5000).
+4. Nyalakan laptop client, colok flashdisk dongle.
+5. Jalankan `python main.py`.
+6. **Login**: username/password → verifikasi dongle (otomatis) → verifikasi wajah (tekan SPACE).
+7. **Chat**: pilih kontak online → tunggu "Encrypted connection established" → kirim pesan.
+8. **Tunjukkan enkripsi**: UI menampilkan ciphertext `SM2:...` di bubble; buka SQLite `data/secure_messenger.db` → tabel `messages` → kolom `ciphertext` hanya berisi ciphertext.
+9. **Kirim file**: pilih file → terenkripsi `SF1:...` → terkirim → penerima download & buka.
+10. **Steganografi**: buka menu steganografi → pilih PNG carrier → masukkan pesan + password → simpan stego PNG → kirim sebagai file → penerima ekstrak.
+11. **Cabut dongle** (opsional): aplikasi seharusnya terkunci (perlu implementasi monitoring berkala di GUI).
 
-**Persiapan demo**: uji hotspot jauh hari (beberapa HP mengaktifkan *client isolation*), latih ulang dataset wajah di ruangan demo, dan siapkan video rekaman sebagai cadangan.
+**Persiapan demo**: uji hotspot jauh hari (beberapa HP mengaktifkan *client isolation*), latih ulang dataset wajah di ruangan demo, siapkan video rekaman sebagai cadangan.
 
 ## 9. Rencana Pengerjaan (Checklist)
 
-- [ ] 0. Kerangka proyek: semua file sesuai struktur, fungsi kosong
-- [ ] 1. Verifikasi dongle + wajah + `keys.enc` ke PySide6
-- [ ] 2. Jendela chat statis (UI)
-- [ ] 3. Server WebSocket di Ubuntu (VirtualBox Bridged)
-- [ ] 4. Enkripsi teks (Vigenère + Fernet) + database terenkripsi
-- [ ] 5. Enkripsi file (AES-GCM)
-- [ ] 6. Steganografi gambar
-- [ ] 7. Hash chain log aktivitas
-- [ ] 8. Login password (PBKDF2 + salt)
-- [ ] 9. Pengujian end-to-end antar komputer
-- [ ] 10. Laporan & persiapan presentasi
+- [x] 0. Kerangka proyek: semua file sesuai struktur, fungsi kosong
+- [x] 1. Verifikasi dongle + wajah + key exchange ke PySide6
+- [x] 2. Jendela chat statis (UI) + sidebar kontak
+- [x] 3. Server TCP di Ubuntu (VirtualBox Bridged) + public key relay
+- [x] 4. Enkripsi teks (Vigenère + AES-GCM) + database lokal terenkripsi
+- [x] 5. Enkripsi file (ChaCha20-Poly1305 + HKDF per file)
+- [x] 6. Steganografi gambar (LSB PNG + AES-GCM + Scrypt)
+- [ ] 7. Hash chain log aktivitas (server + client verification)
+- [x] 8. Login password (Scrypt + salt + SQLite)
+- [ ] 9. Pengujian end-to-end antar komputer (2 client + server)
+- [ ] 10. Monitoring dongle berkala di GUI (auto-lock saat dicabut)
+- [ ] 11. Laporan & persiapan presentasi
 
 ## 10. Catatan, Penyederhanaan & Keterbatasan
 
 Bagian ini sengaja ditulis jujur agar batas sistem jelas.
 
-- **Kunci bersama**: semua client memakai kunci simetris yang sama, dibagikan manual lewat `keys.enc` pada dongle. Ini bukan *end-to-end encryption* seperti Signal (tidak ada pertukaran kunci per pengguna).
-- **Server tidak tahu isi pesan** karena kunci tidak pernah ada di server. Namun server tetap melihat metadata (pengirim, waktu, ukuran).
-- **Transport `ws://` tanpa TLS**: ciphertext aman, tetapi metadata terlihat di jaringan, dan belum ada perlindungan replay penuh.
-- **Hash chain bersifat terpusat**: berfungsi sebagai *tamper-evidence*, bukan konsensus terdistribusi seperti blockchain publik. Pengecekan hash terakhir di client mengurangi risiko, tetapi tidak menghilangkannya.
-- **LBPH tanpa liveness detection**: foto wajah berpotensi lolos. Threshold perlu disesuaikan dengan pencahayaan.
-- **Serial dongle** (`vol`) bisa berubah saat flashdisk diformat. Karena itu keamanan utama bertumpu pada `keys.enc`, bukan sekadar pengecekan serial.
-- **Vigenère** sangat lemah jika berdiri sendiri. Dipakai hanya sebagai lapisan klasik di bawah Fernet untuk memenuhi persyaratan tugas.
-- **Enkripsi kolom database** berarti database menyimpan ciphertext yang dikirim client. Server tidak memiliki kunci untuk membukanya.
+- **Kunci bersama per sesi**: X25519 key exchange per pasangan user. Bukan kunci statis `keys.enc` dari dongle. Dongle hanya untuk autentikasi fisik, bukan key encryption key.
+- **Server tidak tahu isi pesan** karena kunci tidak pernah ada di server. Namun server melihat metadata (pengirim, penerima, waktu, ukuran ciphertext).
+- **Transport `tcp://` tanpa TLS**: ciphertext aman (AES-GCM/ChaCha20-Poly1305 authenticated), tetapi metadata terlihat di jaringan, dan belum ada perlindungan replay penuh.
+- **Hash chain belum ada**: belum ada tamper-evidence log aktivitas. Rencana diimplementasikan di `server/blockchain.py` + verifikasi client.
+- **LBPH tanpa liveness detection**: foto wajah berpotensi lolos. Threshold perlu disesuaikan dengan pencahayaan (default 70).
+- **Serial dongle** (Windows API) stabil, tidak berubah saat format (volume serial dibuat ulang tapi `dongle.key` hilang → verifikasi gagal). Keamanan utama: SHA-256 `dongle.key` harus cocok.
+- **Vigenère** sangat lemah jika berdiri sendiri. Dipakai hanya sebagai lapisan klasik di bawah AES-GCM untuk memenuhi persyaratan tugas "algoritma klasik + modern".
+- **Database lokal**: SQLite di client (`data/secure_messenger.db`), bukan di server. Server stateless (hanya relay). History hanya bisa dibuka di client yang punya shared key.
+- **Dua config.json**: root `config.json` (legacy dari `setup_dongle.py` lama, hanya serial) vs `config/device_config.json` (aktif, dipakai `security/dongle.py`). Harus dikonsolidasikan.
+- **dev_mode**: Tidak ada. Semua cek hardware (dongle, kamera) wajib jalan. Untuk dev tanpa hardware, perlu modifikasi manual kode.
+- **Voice note**: Recording + encrypt sebagai file biasa (ChaCha20-Poly1305) + metadata `type: voice_note`. Playback via Qt Multimedia.

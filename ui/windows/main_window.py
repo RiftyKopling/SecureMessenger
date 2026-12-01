@@ -50,6 +50,9 @@ class MainWindow(QMainWindow):
         # File masuk yang belum diunduh
         self.pending_downloads = {}
 
+        # Temp file tracking for cleanup
+        self._temp_files_for_cleanup = set()
+
         # Network client
         self.network_client = MessengerClient(
             self,
@@ -1291,6 +1294,9 @@ class MainWindow(QMainWindow):
                     "Tunggu pertukaran kunci selesai."
                 )
 
+            # Get actual duration from WAV file before encrypting
+            duration_ms = self._get_wav_duration(temp_file_path)
+
             # Encrypt the voice note file using existing FileEncryption
             encrypted_file = self.file_encryption.encrypt_file(
                 temp_file_path,
@@ -1310,14 +1316,11 @@ class MainWindow(QMainWindow):
             file_size = Path(temp_file_path).stat().st_size
             file_name = Path(temp_file_path).name
             
-            # Extract duration from metadata if available
-            # For now, we'll estimate from file size (rough approximation)
-            # WAV: ~176 KB/s for 44.1kHz 16-bit mono
-            # Better: we could use a proper audio library to read duration
             metadata = {
                 "type": "voice_note",
                 "format": "wav",
                 "size_bytes": file_size,
+                "duration_ms": duration_ms,
             }
 
             # Save to local database with metadata
@@ -1336,15 +1339,18 @@ class MainWindow(QMainWindow):
                 "sender": self.username,
                 "recipient": recipient,
                 "file_name": file_name,
-                "decrypted_path": temp_file_path,
+                "decrypted_path": temp_file_path,  # Keep for sender playback
                 "ciphertext": encrypted_file
             }
 
-            # Show in chat
+            # Track temp file for cleanup on app exit
+            self._register_temp_file_for_cleanup(temp_file_path)
+
+            # Show in chat with actual duration
             self.chat_widget.add_voice_note_message(
                 file_id_str,
                 file_name,
-                0,  # Duration will be updated on playback
+                duration_ms,
                 outgoing=True
             )
 
@@ -1353,7 +1359,7 @@ class MainWindow(QMainWindow):
                 "Terkirim",
                 f"Voice note berhasil dikirim ke {recipient}."
             )
-            self.status_label.setText(f"✓ Voice note terkirim ke {recipient}")
+            self.connection_status_label.setText(f"✓ Voice note terkirim ke {recipient}")
 
         except Exception as error:
             # Clean up temp file on error
@@ -1367,7 +1373,22 @@ class MainWindow(QMainWindow):
                 "Kirim Gagal",
                 f"Gagal mengirim voice note:\n{error}"
             )
-            self.status_label.setText("Gagal kirim voice note")
+            self.connection_status_label.setText("Gagal kirim voice note")
+
+    def _get_wav_duration(self, file_path: str) -> int:
+        """Read actual duration from WAV file header."""
+        try:
+            import wave
+            with wave.open(file_path, 'rb') as wav_file:
+                frames = wav_file.getnframes()
+                rate = wav_file.getframerate()
+                if rate > 0:
+                    return int((frames / rate) * 1000)
+        except Exception:
+            pass
+        # Fallback: estimate from file size (~176 KB/s for 44.1kHz 16-bit mono)
+        file_size = Path(file_path).stat().st_size
+        return int((file_size / 176000) * 1000)
 
     def handle_voice_note_play(self, file_id: str):
         """Handle play/pause request for a voice note."""
@@ -1464,6 +1485,9 @@ class MainWindow(QMainWindow):
             temp_file = temp_dir / f"vn_play_{file_id_str}_{file_name_dec}"
             temp_file.write_bytes(file_data)
 
+            # Register for cleanup when app closes or playback finishes
+            self._register_temp_file_for_cleanup(str(temp_file))
+
             self.pending_downloads[file_id_str] = {
                 "sender": sender,
                 "recipient": recipient,
@@ -1526,6 +1550,15 @@ class MainWindow(QMainWindow):
                                 fid, playing=False, position_ms=0
                             )
                             plyr.setPosition(0)
+                            # Clean up temp file after playback completes
+                            file_info = self.pending_downloads.get(fid)
+                            if file_info and "decrypted_path" in file_info:
+                                temp_path = file_info["decrypted_path"]
+                                try:
+                                    Path(temp_path).unlink(missing_ok=True)
+                                except Exception:
+                                    pass
+                                self._temp_files_for_cleanup.discard(temp_path)
                 return on_state
 
             player.positionChanged.connect(make_pos_handler(file_id_str))
@@ -1556,6 +1589,20 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
             self._voice_players.clear()
+
+    def _register_temp_file_for_cleanup(self, file_path):
+        """Register temp file path for later cleanup (e.g., app exit)."""
+        if file_path:
+            self._temp_files_for_cleanup.add(file_path)
+
+    def _cleanup_temp_files(self):
+        """Clean up all registered temp files."""
+        for file_path in list(self._temp_files_for_cleanup):
+            try:
+                Path(file_path).unlink(missing_ok=True)
+            except Exception:
+                pass
+        self._temp_files_for_cleanup.clear()
 
     def handle_voice_note_download(self, file_id: str):
         """Handle voice note download request - same as file download."""
@@ -1686,8 +1733,8 @@ class MainWindow(QMainWindow):
 
         # Get current online users from chat widget
         current_users = []
-        for i in range(self.chat_widget.contact_list.count()):
-            item = self.chat_widget.contact_list.item(i)
+        for i in range(self.contact_list.count()):
+            item = self.contact_list.item(i)
             username = item.data(Qt.ItemDataRole.UserRole)
             if username and username.casefold() != self.username.casefold():
                 current_users.append(username)
@@ -1871,7 +1918,7 @@ class MainWindow(QMainWindow):
                 "Terkirim",
                 f"Gambar steganography berhasil dikirim ke {recipient}."
             )
-            self.status_label.setText(f"✓ Stego image terkirim ke {recipient}")
+            self.connection_status_label.setText(f"✓ Stego image terkirim ke {recipient}")
 
         except Exception as error:
             QMessageBox.warning(
@@ -1879,7 +1926,7 @@ class MainWindow(QMainWindow):
                 "Kirim Gagal",
                 f"Gagal mengirim gambar steganography:\n{error}"
             )
-            self.status_label.setText("Gagal kirim stego image")
+            self.connection_status_label.setText("Gagal kirim stego image")
 
     # ==================================
     # WINDOW CLOSING
@@ -1889,5 +1936,8 @@ class MainWindow(QMainWindow):
 
         if self.network_client:
             self.network_client.disconnect_from_server()
+
+        self._stop_all_voice_players()
+        self._cleanup_temp_files()
 
         event.accept()
