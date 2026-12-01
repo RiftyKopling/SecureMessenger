@@ -1,0 +1,8 @@
+{
+    "version": 1,
+    "display_name": "admin",
+    "volume_serial": "9779E956",
+    "key_filename": "dongle.key",
+    "key_sha256": "3249637fa0d98f227d629bfa72838c35185bcd6f0c17c228cb306b1f0393f736",
+    "dev_mode": true
+}
