@@ -372,6 +372,9 @@ class MainWindow(QMainWindow):
         self.chat_widget.steganography_requested.connect(
             self.open_steganography
         )
+        self.chat_widget.security_button.clicked.connect(
+            self.open_security_dialog
+        )
 
         # Voice Note signals
         self.chat_widget.voice_note_send_requested.connect(
@@ -834,6 +837,14 @@ class MainWindow(QMainWindow):
                     "[DATABASE] Outgoing message saved."
                 )
 
+                # Rekording ke blockchain hash chain (opsional, tidak menghentikan alur kirim)
+                try:
+                    from security.blockchain import record_outgoing_message
+                    record_outgoing_message(self.username, recipient, encrypted_message)
+                    print("[BLOCKCHAIN] Pesan tercatat ke rantai.")
+                except Exception as blockchain_error:
+                    print(f"[BLOCKCHAIN WARNING] Gagal merecord: {blockchain_error}")
+
             except Exception as database_error:
 
                 print(
@@ -910,6 +921,14 @@ class MainWindow(QMainWindow):
                 print(
                     "[DATABASE] Incoming message saved."
                 )
+
+                # Rekording ke blockchain hash chain (opsional, tidak menghentikan alur terima)
+                try:
+                    from security.blockchain import record_incoming_message
+                    record_incoming_message(sender, self.username, ciphertext)
+                    print("[BLOCKCHAIN] Pesan masuk tercatat ke rantai.")
+                except Exception as blockchain_error:
+                    print(f"[BLOCKCHAIN WARNING] Gagal merecord incoming: {blockchain_error}")
 
             except Exception as database_error:
 
@@ -1686,6 +1705,16 @@ class MainWindow(QMainWindow):
             self._on_stego_image_ready
         )
         self.stego_window.show()
+
+    def open_security_dialog(self):
+        """Open the Security Dialog with blockchain integrity check."""
+        from ui.widgets.security_dialog import SecurityDialog
+        self.security_dialog = SecurityDialog(self)
+        # Show chain data if available
+        from security.blockchain import get_chain
+        chain = get_chain()
+        self.security_dialog.show_chain_data(chain)
+        self.security_dialog.show()
 
     def _on_stego_image_ready(self, stego_path: str):
         """Handle stego image ready to send - show contact selection."""
