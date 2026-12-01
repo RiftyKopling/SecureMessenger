@@ -19,6 +19,8 @@ from security.dongle import (
     get_dev_mode,
 )
 
+from security.dongle_monitor import start_dongle_monitoring
+
 from security.face_recognition import (
     MODEL_PATH,
     LABEL_PATH,
@@ -163,6 +165,9 @@ def main():
 
         window = MainWindow(username)
         window.show()
+
+        # Mulai monitoring dongle setelah MainWindow terbuka (cek sekali)
+        start_dongle_monitoring()
 
         return app.exec()
 

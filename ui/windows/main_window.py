@@ -22,6 +22,12 @@ from PySide6.QtCore import Qt
 from network.server_config import load_server_config
 from security.encryption import TextEncryption
 from security.file_encryption import FileEncryption
+from security.dongle import verify_dongle
+from security.dongle_monitor import (
+    get_dongle_monitor,
+    stop_dongle_monitoring,
+    start_dongle_monitoring,
+)
 from network.client import MessengerClient
 from database.db import (
     save_message,
@@ -102,6 +108,14 @@ class MainWindow(QMainWindow):
         self.network_client.key_established.connect(
             self.handle_key_established
         )
+
+        # ==================================
+        # DONGLE MONITORING
+        # ==================================
+        self.dongle_monitor = get_dongle_monitor()
+        self.dongle_monitor.dongle_valid.connect(self.handle_dongle_valid)
+        self.dongle_monitor.dongle_invalid.connect(self.handle_dongle_invalid)
+
 
         # ==================================
         # WINDOW
@@ -1969,4 +1983,34 @@ class MainWindow(QMainWindow):
         self._stop_all_voice_players()
         self._cleanup_temp_files()
 
+        # Hentikan monitoring dongle
+        stop_dongle_monitoring()
+
         event.accept()
+        from PySide6.QtWidgets import QApplication
+        QApplication.quit()
+
+    # ==================================
+    # DONGLE MONITOR HANDLERS
+    # ==================================
+
+    def handle_dongle_valid(self):
+        """Dongle tervalid (terdeteksi) - lanjutkan sesi normal."""
+        pass  # Sesi bisa lanjut, tidak perlu action apa-apa
+
+    def handle_dongle_invalid(self):
+        """Dongle tidak valid - tutup aplikasi."""
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.information(
+            self,
+            "Dongle Tidak Terdeteksi",
+            "USB dongle keamanan tidak terdeteksi.\n"
+            "Aplikasi akan ditutup."
+        )
+        # Tutup MainWindow - main.py akan exit
+        self.close()
+
+    def handle_session_ended(self):
+        """Sesi dihentikan karena dongle hilang."""
+        # Sama dengan handle_dongle_invalid, tutup aplikasi
+        self.handle_dongle_invalid()

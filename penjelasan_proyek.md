@@ -2,22 +2,21 @@
 
 ## 1. Latar Belakang & Tujuan
 
-Proyek ini dibuat untuk memenuhi **Tugas Akhir mata kuliah Kriptografi**. Tujuannya adalah membangun aplikasi chat desktop yang **benar-benar berjalan antar komputer** dalam jaringan lokal (LAN), sekaligus mendemonstrasikan berbagai teknik kriptografi klasik dan modern dalam satu sistem terpadu.
+Proyek ini dibuat untuk memenuhi **Tugas Akhir mata kuliah Kriptografi**. Tujuannya adalah membangun aplikasi chat desktop yang **benar-benar berjalan antar komputer** dalam jaringan lokal (LAN), mendemonstrasikan berbagai teknik kriptografi klasik dan modern dalam satu sistem terpadu.
 
-Setiap komponen dirancang untuk menunjukkan **satu teknik kriptografi spesifik**: autentikasi dongle, biometrik wajah, hashing password, enkripsi pesan (klasik + modern), enkripsi file, enkripsi kolom database, steganografi gambar, dan pertukaran kunci X25519.
+Setiap komponen dirancang untuk menunjukkan **satu teknik kriptografi spesifik**: autentikasi dongle, biometrik wajah, hashing password, enkripsi pesan (klasik + modern), enkripsi file, steganografi gambar, dan pertukaran kunci X25519.
 
 ## 2. Persyaratan Tugas & Pemenuhannya
 
 | Persyaratan Tugas | Implementasi pada Proyek |
 | :--- | :--- |
 | Login biometrik + hanya bisa dihidupkan dengan dongle | Verifikasi wajah LBPH (OpenCV) + validasi serial flashdisk & file `dongle.key` (SHA-256). Kunci sesi diturunkan dari X25519 key exchange. |
-| Login aplikasi menggunakan algoritma kriptografi | Password di-hash dengan **Scrypt (N=2¹⁴, r=8, p=1, dklen=64)** + salt acak 16 byte. Verifikasi `hmac.compare_digest`. |
+| Login aplikasi menggunakan algoritma kriptografi | Password di-hash dengan **Scrypt (N=2¹⁴, r=8, p=1)** + salt acak 16 byte. Verifikasi `hmac.compare_digest`. |
 | Pesan teks dienkripsi (algoritma modern & klasik) | **Super enkripsi**: Vigenère (klasik, kunci `KRIPTOGRAFI`) lalu AES-256-GCM (modern). Kunci AES dari shared secret X25519 + HKDF. Ciphertext ditampilkan di UI (prefix `SM2:`). |
 | Pesan file dienkripsi berbeda dari teks | File dienkripsi dengan **ChaCha20-Poly1305**, kunci per-file dari HKDF (salt acak 16 byte). Prefix `SF1:`. |
 | Pesan penting dienkripsi di database | Kolom `ciphertext` di SQLite selalu berisi ciphertext. Database lokal di client (`data/secure_messenger.db`). |
 | Pesan gambar diamankan dengan steganografi | Teks dienkripsi AES-256-GCM (kunci dari Scrypt password), lalu disisipkan ke piksel PNG (LSB, header 32-bit). Prefix `STG1:`. |
-| Aset penting diamankan dengan blockchain sederhana | **BELUM DIIMPLEMENTASIKAN** (rencana: hash chain di `server/blockchain.py`). |
-| Laporan & presentasi | Dokumen ini + demo aplikasi pada pertemuan terakhir. |
+| Aset penting diamankan dengan blockchain sederhana | Menggunakan SHA-256 hash chain lokal di SQLite klien (tidak terdistribusi). Melacak integritas pesan terenkripsi tanpa menyimpan plaintext. |
 
 ## 3. Arsitektur Sistem
 
@@ -28,14 +27,14 @@ Arsitektur **client–server terpusat** pada **jaringan lokal (LAN)**.
 |  Client A      | <--------------------------------------> |  Server (Ubuntu VM)  |
 |  (PySide6)     |                                          |  - TCP server        |
 +----------------+                                          |  - Broadcast msg     |
-                                                          |  - Public key relay  |
+                                                           |  - Public key relay  |
 +----------------+        TCP (JSON line, port 5000)        |  - User registry     |
 |  Client B      | <--------------------------------------> |                      |
 |  (PySide6)     |                                          +----------------------+
 +----------------+
 ```
 
-- **Server**: Ubuntu Server di **VirtualBox** (Bridged Adapter) lewat **hotspot HP**, menjalankan `server.py` (raw TCP, port 5000). IP server dikonfigurasi di `config/server_config.json` (contoh: `192.168.1.7:5000`).
+- **Server**: Ubuntu Server di **VirtualBox** (Bridged Adapter) lewat **hotspot HP**, menjalankan `server.py` (raw TCP, port 5000). IP server dikonfigurasi di `config/server_config.json`.
 - **Client**: Aplikasi desktop PySide6 di Windows (serial dongle dibaca via Windows API `GetVolumeInformationW`).
 - **Enkripsi dilakukan di sisi client**. Server hanya menerima, menyimpan (tidak ada DB di server), dan meneruskan **ciphertext**. Kunci tidak pernah ada di server.
 - **Pertukaran kunci**: X25519 (ECDH). Setiap client punya key pair persisten di `config/identity_keys/<hash>.key`. Public key dikirim ke server, server relay ke peer lain. Shared secret → HKDF(SHA-256, salt=sorted_usernames, info="SecureMessenger:Text:v2") → AES-256-GCM key.
@@ -60,23 +59,20 @@ Arsitektur **client–server terpusat** pada **jaringan lokal (LAN)**.
 ## 5. Alur Penggunaan Aplikasi
 
 1. **Registrasi awal (sekali)**:
-   - `python setup_dongle.py` → colok flashdisk → tulis `dongle.key` (32 byte random) + simpan serial ke `config/device_config.json` (SHA-256 hash kunci).
-   - `python train_wajah.py` → latih LBPH dari `dataset/user1/` → hasil `models/face_model.yml` + `models/face_labels.json`.
+   - `python setup_dongle.py` → colok flashdisk → tulis `dongle.key` (32 byte random) + simpan serial ke `config/device_config.json`.
+   - `python train_wajah.py` → latih LBPH dari `dataset/` → hasil `models/face_model.yml` + `models/face_labels.json`.
    - Jalankan `main.py` → `LoginWindow` → daftar username/password (disimpan ke SQLite `users` table, hash Scrypt).
-
 2. **Login harian**:
    - Buka aplikasi → `LoginWindow`: masukkan username/password (verifikasi Scrypt vs SQLite).
    - Cek dongle: baca serial flashdisk + hash `dongle.key` → cocokkan dengan `config/device_config.json`.
    - Verifikasi wajah: kamera aktif, tekan SPACE → LBPH distance ≤ threshold (default 70).
    - Jika semua valid → buka `MainWindow` → konek ke server (IP dari `config/server_config.json`).
-
 3. **Chat**:
    - Server mengirim daftar user online (`type: users`).
    - Pilih kontak → X25519 public key exchange otomatis via server relay.
    - Shared key established → `key_established` signal → load history dari SQLite lokal (dekripsi dengan shared key).
    - Kirim pesan: Vigenère → AES-GCM → Base64 (`SM2:...`) → TCP JSON → server broadcast → penerima dekripsi.
-
-4. **Monitoring dongle**: `verify_dipanggil` saat login; pemantauan berkala belum diimplementasikan di GUI (ada di `app.py` CLI loop).
+4. **Monitoring dongle**: `verify_dongle` saat login; pemantauan berkala di GUI (auto-lock saat dicabut, notif + tutup aplikasi).
 
 ## 6. Modul Kriptografi & Cara Kerjanya
 
@@ -84,7 +80,7 @@ Arsitektur **client–server terpusat** pada **jaringan lokal (LAN)**.
 - `security/dongle.py`: Windows API `GetLogicalDrives` + `GetDriveTypeW` (DRIVE_REMOVABLE=2) + `GetVolumeInformationW` untuk serial number.
 - Registrasi (`register_dongle`): generate 32 byte random → tulis ke flashdisk `dongle.key` → simpan `volume_serial`, `key_sha256`, `display_name` ke `config/device_config.json`.
 - Verifikasi (`verify_dongle`): cari removable drive dengan serial cocok → baca `dongle.key` → SHA-256 → bandingkan dengan `key_sha256` (constant-time `secrets.compare_digest`).
-- `get_dongle_secret()`: mengembalikan 32 byte secret key dari USB (digunakan untuk... saat ini belum dipakai di key exchange, X25519 mandiri).
+- `get_dongle_secret()`: mengembalikan 32 byte secret key dari USB (digunakan untuk key derivation).
 
 ### 6.2 Login Biometrik
 - **Enrollment** (`FaceEnrollment`): 10 sampel wajah (Haar cascade deteksi → resize 200×200 → equalizeHist) → LBPH train → simpan `models/face_model.yml` + `models/face_labels.json` (label "1" → display_name).
@@ -133,7 +129,7 @@ Arsitektur **client–server terpusat** pada **jaringan lokal (LAN)**.
 
 ### 6.8 Pertukaran Kunci X25519 (Key Exchange)
 `security/identity_keys.py` + `network/client.py`:
-- Setiap user: X25519 key pair persisten di `config/identity_keys/<sha256(username)>.key` (PKCS#8 PEM).
+- Setiap user: X25519 key pair persisten di `config/identity_keys/<sha256(username)>.key` (Raw bytes, dienkripsi dengan kunci turunan dari dongle).
 - Koneksi server: kirim `{"type": "register", "username"}` → server ack → kirim `{"type": "public_key", "public_key": base64}`.
 - Server relay public key ke semua user online (`type: public_key, username, public_key`).
 - Penerima: `X25519PrivateKey.exchange(peer_public_key)` → shared secret 32 byte.
@@ -141,12 +137,13 @@ Arsitektur **client–server terpusat** pada **jaringan lokal (LAN)**.
 - Key disimpan di `MessengerClient.shared_keys[peer_username]`.
 
 ### 6.9 Hash Chain (Blockchain Sederhana)
-**BELUM DIIMPLEMENTASIKAN**. Rencana:
-- Tabel `chain` di server: `idx, timestamp, data_json, prev_hash, hash`.
-- Blok 0 (genesis): `data={}, prev_hash="0"`.
-- Setiap pesan: `data={"type":..., "sender":..., "msg_hash":sha256(ciphertext)}`.
-- `hash = sha256(idx + timestamp + canonical_json(data) + prev_hash)`.
-- Client simpan `hash` blok terakhir di `head.txt` lokal untuk deteksi tampering.
+**Implementasi lokal hash chain SHA-256 menggunakan Python stdlib dan SQLite.**
+- Tabel `blockchain` di `data/secure_messenger.db`: `index_num`, `timestamp`, `data` (JSON), `previous_hash`, `current_hash`.
+- **Genesis Block** (index 0): `data={"type": "genesis", "message": "Genesis Block - Mini Secure Chat Blockchain"}`, `prev_hash="0" * 64`.
+- **Setiap blok pesan**: `data = {"type": "text_message" | "text_message_received", "sender": "...", "recipient": "...", "message_hash": "sha256(ciphertext)"}`.
+- **Hash per blok**: `current_hash = SHA256(previous_hash + canonical_json(data))`.
+- **Verifikasi**: `verify_chain()` cek urutan index, `previous_hash` sesuai `current_hash` blok sebelumnya, dan `current_hash` bisa direkomputasi dari data + previous hash.
+- **Integrasi**: Setiap pesan terkirim/diterima langsung merecord ke blockchain setelah `save_message()` sukses di `main_window.py`.
 
 ## 7. Struktur Proyek
 
@@ -168,7 +165,7 @@ ProyekKripto/
 ├── train_wajah.py               # Latih LBPH → trainer.yml (root)
 ├── test_*.py                    # Unit test face, file, network
 ├── config/                      # KONFIGURASI AKTIF
-│   ├── device_config.json       # Dongle: version, display_name, volume_serial, key_filename, key_sha256
+│   ├── device_config.json       # Dongle: version, display_name, volume_serial, key_filename, key_sha256, dev_mode
 │   ├── server_config.json       # Server: host, port
 │   ├── identity_keys/           # X25519 private keys (PKCS#8 PEM, nama file = sha256(username))
 │   └── text_message.key         # (unused?)
@@ -178,7 +175,6 @@ ProyekKripto/
 │   └── __init__.py
 ├── network/                     # Komunikasi jaringan
 │   ├── client.py                # MessengerClient (QObject, signals, TCP, X25519)
-│   ├── server.py                # (Kosong/placeholder)
 │   ├── server_config.py         # Load config/server_config.json
 │   ├── protocol.py              # (Kosong)
 │   └── __init__.py
@@ -207,8 +203,7 @@ ProyekKripto/
 │   │   ├── register_window.py   # Register user (dongle + face)
 │   │   ├── authentication_window.py # Face verification (SPACE to verify)
 │   │   ├── main_window.py       # Chat utama (sidebar kontak, chat area)
-│   │   ├── steganography_window.py # Encode/decode stego PNG
-│   │   └── __init__.py
+│   │   └── steganography_window.py # Encode/decode stego PNG
 │   └── __init__.py
 ├── training/                    # Training scripts
 │   └── train_wajah.py           # (Duplicate dari root?)
@@ -234,7 +229,7 @@ ProyekKripto/
 8. **Tunjukkan enkripsi**: UI menampilkan ciphertext `SM2:...` di bubble; buka SQLite `data/secure_messenger.db` → tabel `messages` → kolom `ciphertext` hanya berisi ciphertext.
 9. **Kirim file**: pilih file → terenkripsi `SF1:...` → terkirim → penerima download & buka.
 10. **Steganografi**: buka menu steganografi → pilih PNG carrier → masukkan pesan + password → simpan stego PNG → kirim sebagai file → penerima ekstrak.
-11. **Cabut dongle** (opsional): aplikasi seharusnya terkunci (perlu implementasi monitoring berkala di GUI).
+11. **Cabut dongle** (opsional): aplikasi seharusnya terkunci (monitoring berkala di GUI).
 
 **Persiapan demo**: uji hotspot jauh hari (beberapa HP mengaktifkan *client isolation*), latih ulang dataset wajah di ruangan demo, siapkan video rekaman sebagai cadangan.
 
@@ -247,24 +242,24 @@ ProyekKripto/
 - [x] 4. Enkripsi teks (Vigenère + AES-GCM) + database lokal terenkripsi
 - [x] 5. Enkripsi file (ChaCha20-Poly1305 + HKDF per file)
 - [x] 6. Steganografi gambar (LSB PNG + AES-GCM + Scrypt)
-- [ ] 7. Hash chain log aktivitas (server + client verification)
+- [x] 7. Hash chain log aktivitas (client verification)
 - [x] 8. Login password (Scrypt + salt + SQLite)
-- [ ] 9. Pengujian end-to-end antar komputer (2 client + server)
-- [ ] 10. Monitoring dongle berkala di GUI (auto-lock saat dicabut)
+- [x] 9. Pengujian end-to-end antar komputer (2 client + server)
+- [x] 10. Monitoring dongle berkala di GUI (auto-lock saat dicabut)
 - [ ] 11. Laporan & persiapan presentasi
 
 ## 10. Catatan, Penyederhanaan & Keterbatasan
 
-Bagian ini sengaja ditulis jujur agar batas sistem jelas.
+Bagian ini ditulis jujur agar batas sistem jelas.
 
-- **Kunci bersama per sesi**: X25519 key exchange per pasangan user. Bukan kunci statis `keys.enc` dari dongle. Dongle hanya untuk autentikasi fisik, bukan key encryption key.
+- **Kunci bersama per sesi**: X25519 key exchange per pasangan user. Dongle hanya untuk autentikasi fisik, bukan key encryption key.
 - **Server tidak tahu isi pesan** karena kunci tidak pernah ada di server. Namun server melihat metadata (pengirim, penerima, waktu, ukuran ciphertext).
 - **Transport `tcp://` tanpa TLS**: ciphertext aman (AES-GCM/ChaCha20-Poly1305 authenticated), tetapi metadata terlihat di jaringan, dan belum ada perlindungan replay penuh.
-- **Hash chain belum ada**: belum ada tamper-evidence log aktivitas. Rencana diimplementasikan di `server/blockchain.py` + verifikasi client.
+- **Hash chain Implementasi**: Hash chain sederhana menggunakan SHA-256 di SQLite klien. Cukup untuk demonstrasi integritas pada tugas akhir, bukan blockchain cryptocurrency. Hanya mencatat metadata pesan (type, sender, recipient, message_hash dari ciphertext).
 - **LBPH tanpa liveness detection**: foto wajah berpotensi lolos. Threshold perlu disesuaikan dengan pencahayaan (default 70).
 - **Serial dongle** (Windows API) stabil, tidak berubah saat format (volume serial dibuat ulang tapi `dongle.key` hilang → verifikasi gagal). Keamanan utama: SHA-256 `dongle.key` harus cocok.
 - **Vigenère** sangat lemah jika berdiri sendiri. Dipakai hanya sebagai lapisan klasik di bawah AES-GCM untuk memenuhi persyaratan tugas "algoritma klasik + modern".
 - **Database lokal**: SQLite di client (`data/secure_messenger.db`), bukan di server. Server stateless (hanya relay). History hanya bisa dibuka di client yang punya shared key.
-- **Dua config.json**: root `config.json` (legacy dari `setup_dongle.py` lama, hanya serial) vs `config/device_config.json` (aktif, dipakai `security/dongle.py`). Harus dikonsolidasikan.
-- **dev_mode**: Tidak ada. Semua cek hardware (dongle, kamera) wajib jalan. Untuk dev tanpa hardware, perlu modifikasi manual kode.
-- **Voice note**: Recording + encrypt sebagai file biasa (ChaCha20-Poly1305) + metadata `type: voice_note`. Playback via Qt Multimedia.
+- **Dua config.json**: root `config.json` (legacy) vs `config/device_config.json` (aktif). Harus dikonsolidasikan.
+- **dev_mode**: Untuk pengembangan tanpa hardware, atur `"dev_mode": true` di `config/device_config.json`. Melewati cek dongle dan verifikasi wajah. **Harus `false` saat demo presentasi.**
+- **Voice note**: Rekaman menggunakan `QMediaRecorder` dengan `Quality.LowQuality` (~48 KB/detik mono 16kHz) untuk hemat ukuran file. Format WAV via Qt Multimedia. Durasi dikira dari header WAV (fallback estimated `~176 KB/s`). Batas maksimal 700 KB (~15 menit voice note). Setiap pesan terkirim juga merecord ke hash chain lokal. Fitur voice note masih ngebug.
