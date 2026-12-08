@@ -244,7 +244,7 @@ ProyekKripto/
 - [x] 8. Login password (Scrypt + salt + SQLite)
 - [x] 9. Pengujian end-to-end antar komputer (2 client + server)
 - [x] 10. Monitoring dongle berkala di GUI (auto-lock saat dicabut)
-- [ ] 11. Laporan & persiapan presentasi
+- [x] 11. Laporan & persiapan presentasi
 
 ## 10. Catatan, Penyederhanaan & Keterbatasan
 

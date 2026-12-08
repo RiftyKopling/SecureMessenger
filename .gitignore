@@ -1,23 +1,23 @@
-# Python
 __pycache__/
 *.pyc
-
-# Virtual environment
-venv/
+.pytest_cache/
+.venv/
 env/
-.env/
+venv/
 
-# Local database
 data/*.db
 data/*.db-shm
 data/*.db-wal
+config/identity_keys/
+config/device_config.json
+config/server_config.json
+dongle.key
+keys.enc
+user.json
+models/*.yml
+dataset/
 
-# IDE
 .vscode/
 .idea/
-
-models
-
-config
-# Daftar grup (server)
 groups.json
+_archive/

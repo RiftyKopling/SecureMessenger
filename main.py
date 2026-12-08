@@ -6,23 +6,23 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
-from ui.windows.login_window import LoginWindow
-from ui.windows.register_window import RegisterWindow
-from ui.windows.authentication_window import AuthenticationWindow
-from ui.windows.main_window import MainWindow
-from database.db import init_db
-from security.blockchain import init_blockchain_table
+from src.ui.windows.login_window import LoginWindow
+from src.ui.windows.register_window import RegisterWindow
+from src.ui.windows.authentication_window import AuthenticationWindow
+from src.ui.windows.main_window import MainWindow
+from src.database.db import init_db
+from src.security.blockchain import init_blockchain_table
 
-from security.dongle import (
+from src.security.dongle import (
     CONFIG_PATH,
     verify_dongle,
     reset_dongle,
     get_dev_mode,
 )
 
-from security.dongle_monitor import start_dongle_monitoring
+from src.security.dongle_monitor import start_dongle_monitoring
 
-from security.face_recognition import (
+from src.security.face_recognition import (
     MODEL_PATH,
     LABEL_PATH,
 )
