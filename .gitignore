@@ -19,3 +19,5 @@ data/*.db-wal
 models
 
 config
+# Daftar grup (server)
+groups.json

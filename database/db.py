@@ -196,6 +196,48 @@ def init_db():
             ON media_messages (sender, recipient, id)
         """)
 
+        # ==================================
+        # GROUP MESSAGES
+        # ==================================
+
+        # Pesan grup dienkripsi per anggota memakai shared key pairwise.
+        # Satu pesan grup (msg_id) = satu baris per penerima. Kolom
+        # recipient menunjukkan pemilik salinan ciphertext tersebut, jadi
+        # kuncinya adalah shared key antara sender dan recipient.
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS group_messages (
+
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                group_id TEXT NOT NULL,
+
+                msg_id TEXT NOT NULL,
+
+                kind TEXT NOT NULL,  -- 'text' atau 'file'
+
+                sender TEXT NOT NULL,
+
+                recipient TEXT NOT NULL,
+
+                filename TEXT,
+
+                ciphertext TEXT NOT NULL,
+
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+
+            )
+        """)
+
+        connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_group_messages_unique
+            ON group_messages (msg_id, recipient)
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_group_messages_group
+            ON group_messages (group_id, id)
+        """)
+
         connection.commit()
 
 
@@ -563,4 +605,126 @@ def get_latest_message(username, contact):
     return dict(row) if row else None
 
 
+# ==================================
+# SAVE GROUP MESSAGE
+# ==================================
 
+def save_group_message(
+    group_id,
+    msg_id,
+    kind,
+    sender,
+    recipient,
+    ciphertext,
+    filename=None
+):
+
+    for value, label in (
+        (group_id, "group id"),
+        (msg_id, "message id"),
+        (sender, "sender"),
+        (recipient, "recipient"),
+    ):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Invalid {label}.")
+
+    if kind == "text":
+        prefix = "SM2:"
+    elif kind == "file":
+        prefix = "SF1:"
+    else:
+        raise ValueError("Invalid group message kind.")
+
+    if not isinstance(ciphertext, str) or not ciphertext.startswith(prefix):
+        raise ValueError("Invalid encrypted group message format.")
+
+    if kind == "file":
+
+        if not isinstance(filename, str) or not filename.strip():
+            raise ValueError("Invalid filename.")
+
+        filename = Path(filename).name
+
+    else:
+
+        filename = None
+
+    with get_connection() as connection:
+
+        # Jika sender dan penerima memakai database yang sama,
+        # salinan yang sama tidak disimpan dua kali.
+        connection.execute("""
+            INSERT OR IGNORE INTO group_messages (
+                group_id,
+                msg_id,
+                kind,
+                sender,
+                recipient,
+                filename,
+                ciphertext
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            group_id,
+            msg_id,
+            kind,
+            sender.strip(),
+            recipient.strip(),
+            filename,
+            ciphertext
+        ))
+
+        connection.commit()
+
+        row = connection.execute("""
+            SELECT id
+            FROM group_messages
+            WHERE msg_id = ?
+            AND recipient = ?
+        """, (
+            msg_id,
+            recipient.strip()
+        )).fetchone()
+
+        return row["id"]
+
+
+# ==================================
+# GET GROUP HISTORY
+# ==================================
+
+def get_group_messages(group_id, limit=1000):
+
+    if not isinstance(limit, int) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
+
+    with get_connection() as connection:
+
+        rows = connection.execute("""
+            SELECT
+                id,
+                group_id,
+                msg_id,
+                kind,
+                sender,
+                recipient,
+                filename,
+                ciphertext,
+                created_at
+
+            FROM group_messages
+
+            WHERE group_id = ?
+
+            ORDER BY id DESC
+
+            LIMIT ?
+        """, (
+            group_id,
+            limit
+        )).fetchall()
+
+    return [
+        dict(row)
+        for row in reversed(rows)
+    ]

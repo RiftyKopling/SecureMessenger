@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QMessageBox,
     QFileDialog,
+    QPushButton,
+    QDialog,
 )
 from PySide6.QtCore import Qt
 
@@ -33,9 +35,16 @@ from database.db import (
     get_conversation,
     save_media_message,
     get_media_conversation,
+    save_group_message,
+    get_group_messages,
 )
 from ui.widgets.chat_widget import ChatWidget
 from ui.windows.steganography_window import SteganographyWindow
+
+
+# Data tambahan pada item daftar chat (kontak atau grup)
+ROLE_KIND = Qt.ItemDataRole.UserRole + 1    # "user" atau "group"
+ROLE_LABEL = Qt.ItemDataRole.UserRole + 2   # teks untuk pencarian
 
 
 class MainWindow(QMainWindow):
@@ -54,6 +63,15 @@ class MainWindow(QMainWindow):
 
         # File masuk yang belum diunduh
         self.pending_downloads = {}
+
+        # Grup dari server: {group_id: {"id", "name", "owner", "members"}}
+        self.groups = {}
+
+        # Pengguna yang sedang online (dari server)
+        self.online_users = []
+
+        # Nama grup yang baru dibuat, dipilih otomatis saat daftar grup masuk
+        self.pending_group_name = None
 
         # Network client
         self.network_client = MessengerClient(
@@ -103,6 +121,18 @@ class MainWindow(QMainWindow):
 
         self.network_client.key_established.connect(
             self.handle_key_established
+        )
+
+        self.network_client.groups_updated.connect(
+            self.handle_groups_updated
+        )
+
+        self.network_client.group_message_received.connect(
+            self.handle_group_message_received
+        )
+
+        self.network_client.group_file_received.connect(
+            self.handle_group_file_received
         )
 
         # ==================================
@@ -218,7 +248,24 @@ class MainWindow(QMainWindow):
 
             self.load_conversation_history(username)
 
+        group = self.groups.get(self.chat_widget.current_group)
+
+        if group and any(
+            member.casefold() == username.casefold()
+            for member in group["members"]
+        ):
+
+            self.update_contact_status()
+
+            self.load_group_history(group["id"])
+
     def update_contact_status(self):
+
+        if self.chat_widget.current_group:
+
+            self.update_group_status(self.chat_widget.current_group)
+
+            return
 
         recipient = self.chat_widget.current_contact
 
@@ -336,8 +383,21 @@ class MainWindow(QMainWindow):
         conversation_header = QLabel("MESSAGES")
         conversation_header.setObjectName("sectionTitle")
 
+        self.new_group_button = QPushButton("+ Group")
+        self.new_group_button.setObjectName("newGroupButton")
+        self.new_group_button.setToolTip("Buat chat grup baru")
+        self.new_group_button.setFixedHeight(28)
+        self.new_group_button.clicked.connect(
+            self.open_create_group_dialog
+        )
+
+        header_row = QHBoxLayout()
+        header_row.addWidget(conversation_header)
+        header_row.addStretch()
+        header_row.addWidget(self.new_group_button)
+
         sidebar_layout.addSpacing(15)
-        sidebar_layout.addWidget(conversation_header)
+        sidebar_layout.addLayout(header_row)
 
         # CONTACT LIST
 
@@ -498,6 +558,20 @@ class MainWindow(QMainWindow):
                 border-left: 3px solid #3b82f6;
             }
 
+            QPushButton#newGroupButton {
+                background-color: #172c45;
+                color: #60a5fa;
+                border: 1px solid #29466b;
+                border-radius: 7px;
+                padding: 0px 12px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+
+            QPushButton#newGroupButton:hover {
+                background-color: #203b5c;
+            }
+
             QLabel#sidebarFooter {
                 color: #475569;
                 font-size: 9px;
@@ -517,16 +591,63 @@ class MainWindow(QMainWindow):
 
     def handle_users_updated(self, users):
 
-        print("[DEBUG MAIN WINDOW] Users received:", users)
+        self.online_users = [
+            name for name in users
+            if isinstance(name, str)
+        ]
+
+        self.refresh_chat_list()
+
+    def handle_groups_updated(self, group_list):
+
+        self.groups = {
+            group["id"]: group
+            for group in group_list
+        }
+
+        self.refresh_chat_list()
+
+        # Buka grup yang baru saja dibuat oleh pengguna ini
+        if self.pending_group_name is not None:
+
+            for group in reversed(group_list):
+
+                if (
+                    group["name"] == self.pending_group_name
+                    and str(group.get("owner", "")).casefold()
+                    == self.username.casefold()
+                ):
+
+                    self.pending_group_name = None
+                    self.select_chat_item("group", group["id"])
+
+                    break
+
+    def refresh_chat_list(self):
+        """Susun ulang daftar chat: grup di atas, lalu pengguna online."""
 
         current_contact = self.chat_widget.current_contact
+        current_group = self.chat_widget.current_group
 
         self.contact_list.blockSignals(True)
         self.contact_list.clear()
 
         selected_item = None
 
-        for name in users:
+        for group_id, group in self.groups.items():
+
+            item = QListWidgetItem(f"👥   {group['name']}")
+
+            item.setData(Qt.ItemDataRole.UserRole, group_id)
+            item.setData(ROLE_KIND, "group")
+            item.setData(ROLE_LABEL, group["name"])
+
+            self.contact_list.addItem(item)
+
+            if current_group == group_id:
+                selected_item = item
+
+        for name in self.online_users:
 
             if name.casefold() == self.username.casefold():
                 continue
@@ -539,6 +660,8 @@ class MainWindow(QMainWindow):
                 Qt.ItemDataRole.UserRole,
                 name
             )
+            item.setData(ROLE_KIND, "user")
+            item.setData(ROLE_LABEL, name)
 
             self.contact_list.addItem(item)
 
@@ -547,11 +670,6 @@ class MainWindow(QMainWindow):
                 and name.casefold() == current_contact.casefold()
             ):
                 selected_item = item
-
-        print(
-            "[DEBUG MAIN WINDOW] Contact list count:",
-            self.contact_list.count()
-        )
 
         self.contact_list.blockSignals(False)
 
@@ -573,18 +691,31 @@ class MainWindow(QMainWindow):
                 outgoing=False
             )
 
+    def select_chat_item(self, kind, key):
+
+        for index in range(self.contact_list.count()):
+
+            item = self.contact_list.item(index)
+
+            if (
+                item.data(ROLE_KIND) == kind
+                and item.data(Qt.ItemDataRole.UserRole) == key
+            ):
+
+                self.contact_list.setCurrentItem(item)
+
+                return
+
     def filter_contacts(self, text):
 
         for index in range(self.contact_list.count()):
 
             item = self.contact_list.item(index)
 
-            name = item.data(
-                Qt.ItemDataRole.UserRole
-            )
+            label = item.data(ROLE_LABEL) or ""
 
             item.setHidden(
-                text.lower() not in name.lower()
+                text.lower() not in label.lower()
             )
 
     def select_contact(self, current, previous):
@@ -595,6 +726,21 @@ class MainWindow(QMainWindow):
         name = current.data(
             Qt.ItemDataRole.UserRole
         )
+
+        if current.data(ROLE_KIND) == "group":
+
+            group = self.groups.get(name)
+
+            if group is None:
+                return
+
+            self.chat_widget.set_group(name, group["name"])
+
+            self.update_contact_status()
+
+            self.load_group_history(name)
+
+            return
 
         self.chat_widget.set_contact(name)
 
@@ -743,6 +889,12 @@ class MainWindow(QMainWindow):
     # ==================================
 
     def handle_message_sent(self, message):
+
+        if self.chat_widget.current_group:
+
+            self.send_group_message(message)
+
+            return
 
         recipient = self.chat_widget.current_contact
 
@@ -955,6 +1107,12 @@ class MainWindow(QMainWindow):
     
     def handle_file_selected(self, file_path):
 
+        if self.chat_widget.current_group:
+
+            self.send_group_file(file_path)
+
+            return
+
         recipient = self.chat_widget.current_contact
 
         if not recipient:
@@ -962,7 +1120,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "Pilih Kontak",
-                "Pilih kontak terlebih dahulu sebelum mengirim file."
+                "Pilih kontak atau grup terlebih dahulu sebelum mengirim file."
             )
 
             return
@@ -1219,6 +1377,835 @@ class MainWindow(QMainWindow):
         )
 
     # ==================================
+    # GROUP CHAT
+    # ==================================
+    #
+    # Cara kerja enkripsi grup (sederhana, memakai kunci yang sudah ada):
+    #   - Setiap pasangan pengguna sudah punya shared key (X25519 + HKDF).
+    #   - Pesan/file grup dienkripsi SATU KALI PER ANGGOTA dengan shared key
+    #     pengirim-anggota tersebut (teks: Vigenere + AES-GCM, file: ChaCha20).
+    #   - Server hanya meneruskan ciphertext dan memeriksa keanggotaan grup.
+    #   - Anggota yang offline tidak menerima pesan (belum ada penyimpanan
+    #     sementara di server).
+
+    def group_other_members(self, group):
+
+        return [
+            member
+            for member in group["members"]
+            if member.casefold() != self.username.casefold()
+        ]
+
+    def is_user_online(self, name):
+
+        return any(
+            user.casefold() == name.casefold()
+            for user in self.online_users
+        )
+
+    def group_delivery_targets(self, group):
+        """Kembalikan (siap, belum): anggota yang bisa dikirimi sekarang
+        (online dan kunci sudah ada) dan yang belum bisa."""
+
+        ready = []
+        missing = []
+
+        for member in self.group_other_members(group):
+
+            if (
+                self.is_user_online(member)
+                and self.network_client.get_shared_key(member) is not None
+            ):
+                ready.append(member)
+            else:
+                missing.append(member)
+
+        return ready, missing
+
+    def update_group_status(self, group_id):
+
+        group = self.groups.get(group_id)
+
+        if group is None:
+            return
+
+        if not self.network_client.running:
+
+            self.chat_widget.contact_status.setText(
+                "●  Server disconnected"
+            )
+
+            return
+
+        ready, missing = self.group_delivery_targets(group)
+
+        online = [
+            member
+            for member in self.group_other_members(group)
+            if self.is_user_online(member)
+        ]
+
+        self.chat_widget.contact_status.setText(
+            f"●  Grup · {len(group['members'])} anggota · "
+            f"{len(online)} online · kunci siap {len(ready)}/{len(online)}"
+        )
+
+    def show_group_delivery(self, sent_to, missing):
+
+        text = f"●  Terkirim ke {len(sent_to)} anggota"
+
+        if missing:
+            text += f" · belum menerima: {', '.join(missing)}"
+
+        self.chat_widget.contact_status.setText(text)
+
+    # ----------------------------------
+    # Buat grup
+    # ----------------------------------
+
+    def open_create_group_dialog(self):
+
+        if not self.network_client.running:
+
+            QMessageBox.warning(
+                self,
+                "Buat Grup",
+                "Belum terhubung ke server."
+            )
+
+            return
+
+        candidates = [
+            name
+            for name in self.online_users
+            if name.casefold() != self.username.casefold()
+        ]
+
+        if not candidates:
+
+            QMessageBox.information(
+                self,
+                "Buat Grup",
+                "Belum ada pengguna lain yang online.\n"
+                "Anggota grup harus online saat grup dibuat."
+            )
+
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Buat Grup Baru")
+        dialog.setMinimumSize(360, 440)
+        dialog.setModal(True)
+
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+
+        title = QLabel("Buat Grup Baru")
+        title.setObjectName("dialogTitle")
+        layout.addWidget(title)
+
+        name_input = QLineEdit()
+        name_input.setPlaceholderText("Nama grup")
+        name_input.setMaxLength(40)
+        name_input.setFixedHeight(38)
+        layout.addWidget(name_input)
+
+        members_label = QLabel("Pilih anggota (yang sedang online):")
+        members_label.setObjectName("dialogDesc")
+        layout.addWidget(members_label)
+
+        member_list = QListWidget()
+        member_list.setObjectName("memberSelectionList")
+
+        for name in candidates:
+
+            item = QListWidgetItem(name)
+            item.setFlags(
+                item.flags() | Qt.ItemFlag.ItemIsUserCheckable
+            )
+            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+
+            member_list.addItem(item)
+
+        layout.addWidget(member_list, 1)
+
+        button_row = QHBoxLayout()
+        button_row.setSpacing(12)
+
+        cancel_button = QPushButton("Batal")
+        cancel_button.setObjectName("cancelButton")
+        cancel_button.setFixedHeight(40)
+        cancel_button.clicked.connect(dialog.reject)
+        button_row.addWidget(cancel_button)
+
+        create_button = QPushButton("Buat Grup")
+        create_button.setObjectName("createGroupButton")
+        create_button.setFixedHeight(40)
+        create_button.setEnabled(False)
+        create_button.clicked.connect(dialog.accept)
+        button_row.addWidget(create_button)
+
+        layout.addLayout(button_row)
+
+        def checked_members():
+
+            return [
+                member_list.item(index).data(Qt.ItemDataRole.UserRole)
+                for index in range(member_list.count())
+                if member_list.item(index).checkState()
+                == Qt.CheckState.Checked
+            ]
+
+        def update_create_button():
+
+            create_button.setEnabled(
+                bool(name_input.text().strip())
+                and bool(checked_members())
+            )
+
+        name_input.textChanged.connect(
+            lambda _text: update_create_button()
+        )
+        member_list.itemChanged.connect(
+            lambda _item: update_create_button()
+        )
+
+        dialog.setStyleSheet("""
+            QDialog {
+                background-color: #0b1120;
+            }
+            QLabel#dialogTitle {
+                color: #f1f5f9;
+                font-size: 18px;
+                font-weight: bold;
+            }
+            QLabel#dialogDesc {
+                color: #94a3b8;
+                font-size: 12px;
+            }
+            QLineEdit {
+                background-color: #0b1528;
+                color: white;
+                border: 1px solid #293a56;
+                border-radius: 8px;
+                padding: 8px;
+                font-size: 12px;
+            }
+            QLineEdit:focus {
+                border: 1px solid #3b82f6;
+            }
+            QListWidget#memberSelectionList {
+                background-color: #111c30;
+                border: 1px solid #24334d;
+                border-radius: 8px;
+                color: #cbd5e1;
+                font-size: 13px;
+            }
+            QListWidget#memberSelectionList::item {
+                padding: 10px 12px;
+                border-bottom: 1px solid #24334d;
+            }
+            QListWidget#memberSelectionList::item:hover {
+                background-color: #1a2940;
+            }
+            QListWidget#memberSelectionList::indicator {
+                width: 16px;
+                height: 16px;
+                border: 1px solid #475569;
+                border-radius: 4px;
+                background-color: #0b1528;
+            }
+            QListWidget#memberSelectionList::indicator:checked {
+                background-color: #2563eb;
+                border: 1px solid #60a5fa;
+            }
+            QPushButton#cancelButton {
+                background-color: #1e293b;
+                color: #cbd5e1;
+                border: 1px solid #334155;
+                border-radius: 8px;
+                font-size: 12px;
+                font-weight: bold;
+            }
+            QPushButton#cancelButton:hover {
+                background-color: #334155;
+            }
+            QPushButton#createGroupButton {
+                background-color: #2563eb;
+                color: white;
+                border: none;
+                border-radius: 8px;
+                font-size: 12px;
+                font-weight: bold;
+            }
+            QPushButton#createGroupButton:hover {
+                background-color: #3b82f6;
+            }
+            QPushButton#createGroupButton:disabled {
+                background-color: #334155;
+                color: #64748b;
+            }
+        """)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        group_name = name_input.text().strip()
+        members = checked_members()
+
+        if not group_name or not members:
+            return
+
+        self.pending_group_name = group_name
+
+        if not self.network_client.create_group(group_name, members):
+            self.pending_group_name = None
+
+    # ----------------------------------
+    # Kirim pesan teks ke grup
+    # ----------------------------------
+
+    def send_group_message(self, message):
+
+        group = self.groups.get(self.chat_widget.current_group)
+
+        if group is None:
+
+            QMessageBox.warning(
+                self,
+                "Message Error",
+                "Data grup tidak ditemukan."
+            )
+
+            return
+
+        try:
+
+            if not self.network_client.running:
+                raise ConnectionError("Belum terhubung ke server.")
+
+            ready, missing = self.group_delivery_targets(group)
+
+            if not ready:
+                raise ConnectionError(
+                    "Tidak ada anggota grup yang online dengan "
+                    "kunci enkripsi siap."
+                )
+
+            msg_id = uuid.uuid4().hex
+
+            sent_to = []
+            first_ciphertext = None
+
+            for member in ready:
+
+                shared_key = self.network_client.get_shared_key(member)
+
+                encrypted_message = self.text_encryption.encrypt(
+                    message,
+                    shared_key
+                )
+
+                if not self.network_client.send_group_message(
+                    group["id"],
+                    msg_id,
+                    member,
+                    encrypted_message
+                ):
+                    continue
+
+                sent_to.append(member)
+
+                if first_ciphertext is None:
+                    first_ciphertext = encrypted_message
+
+                try:
+
+                    save_group_message(
+                        group["id"],
+                        msg_id,
+                        "text",
+                        self.username,
+                        member,
+                        encrypted_message
+                    )
+
+                except Exception as database_error:
+
+                    print("[DATABASE ERROR]", database_error)
+
+            if not sent_to:
+                raise ConnectionError("Server gagal menerima pesan.")
+
+            print(
+                f"[GROUP] Message to '{group['name']}' sent to: "
+                f"{', '.join(sent_to)}"
+            )
+
+            # Catat ke blockchain satu kali per pesan grup
+            try:
+
+                from security.blockchain import record_outgoing_message
+
+                record_outgoing_message(
+                    self.username,
+                    f"group:{group['id']}",
+                    first_ciphertext
+                )
+
+            except Exception as blockchain_error:
+
+                print(
+                    f"[BLOCKCHAIN WARNING] Gagal merecord: {blockchain_error}"
+                )
+
+            self.show_group_delivery(sent_to, missing)
+
+        except Exception as error:
+
+            QMessageBox.warning(
+                self,
+                "Message Error",
+                f"Gagal mengirim pesan grup:\n{error}"
+            )
+
+    # ----------------------------------
+    # Kirim file ke grup
+    # ----------------------------------
+
+    def send_group_file(self, file_path):
+
+        group = self.groups.get(self.chat_widget.current_group)
+
+        if group is None:
+
+            QMessageBox.warning(
+                self,
+                "File Error",
+                "Data grup tidak ditemukan."
+            )
+
+            return
+
+        try:
+
+            if not self.network_client.running:
+                raise ConnectionError("Belum terhubung ke server.")
+
+            ready, missing = self.group_delivery_targets(group)
+
+            if not ready:
+                raise ConnectionError(
+                    "Tidak ada anggota grup yang online dengan "
+                    "kunci enkripsi siap."
+                )
+
+            path = Path(file_path)
+
+            file_name = path.name
+            file_size = path.stat().st_size
+
+            msg_id = uuid.uuid4().hex
+
+            sent_to = []
+            first_copy = None
+
+            for member in ready:
+
+                shared_key = self.network_client.get_shared_key(member)
+
+                encrypted_file = self.file_encryption.encrypt_file(
+                    file_path,
+                    shared_key
+                )
+
+                if not self.network_client.send_group_file(
+                    group["id"],
+                    msg_id,
+                    member,
+                    encrypted_file
+                ):
+                    continue
+
+                sent_to.append(member)
+
+                row_id = save_group_message(
+                    group["id"],
+                    msg_id,
+                    "file",
+                    self.username,
+                    member,
+                    encrypted_file,
+                    filename=file_name
+                )
+
+                if first_copy is None:
+                    first_copy = (row_id, member, encrypted_file)
+
+            if not sent_to:
+                raise ConnectionError("File gagal dikirim ke server.")
+
+            # Salinan milik anggota pertama dipakai untuk bubble pengirim
+            file_id = f"g{first_copy[0]}"
+
+            self.pending_downloads[file_id] = {
+                "ciphertext": first_copy[2],
+                "sender": self.username,
+                "recipient": first_copy[1],
+                "file_name": file_name
+            }
+
+            self.chat_widget.add_file_message(
+                file_id,
+                file_name,
+                file_size,
+                outgoing=True
+            )
+
+            print(
+                f"[GROUP] File '{file_name}' sent to: "
+                f"{', '.join(sent_to)}"
+            )
+
+            self.show_group_delivery(sent_to, missing)
+
+        except Exception as error:
+
+            QMessageBox.warning(
+                self,
+                "File Error",
+                f"Gagal mengirim atau menyimpan file grup:\n{error}"
+            )
+
+    # ----------------------------------
+    # Terima pesan teks grup
+    # ----------------------------------
+
+    def handle_group_message_received(
+        self,
+        group_id,
+        msg_id,
+        sender,
+        ciphertext
+    ):
+
+        group = self.groups.get(group_id)
+        group_name = group["name"] if group else "grup"
+
+        try:
+
+            shared_key = self.network_client.get_shared_key(sender)
+
+            if shared_key is None:
+
+                raise ValueError(
+                    f"Shared key dengan {sender} belum tersedia."
+                )
+
+            plaintext = self.text_encryption.decrypt(
+                ciphertext,
+                shared_key
+            )
+
+            try:
+
+                save_group_message(
+                    group_id,
+                    msg_id,
+                    "text",
+                    sender,
+                    self.username,
+                    ciphertext
+                )
+
+                try:
+
+                    from security.blockchain import record_incoming_message
+
+                    record_incoming_message(
+                        sender,
+                        f"group:{group_id}",
+                        ciphertext
+                    )
+
+                except Exception as blockchain_error:
+
+                    print(
+                        f"[BLOCKCHAIN WARNING] Gagal merecord incoming: "
+                        f"{blockchain_error}"
+                    )
+
+            except Exception as database_error:
+
+                print("[DATABASE ERROR]", database_error)
+
+                QMessageBox.warning(
+                    self,
+                    "Storage Warning",
+                    "Pesan grup berhasil diterima, "
+                    "tetapi gagal disimpan ke database."
+                )
+
+            print(
+                f"[DECRYPTED] Group '{group_name}' message "
+                f"from {sender}: {plaintext}"
+            )
+
+            if self.chat_widget.current_group == group_id:
+
+                self.chat_widget.add_message(
+                    plaintext,
+                    outgoing=False,
+                    sender=sender
+                )
+
+            else:
+
+                QMessageBox.information(
+                    self,
+                    "Pesan Grup Baru",
+                    f"Pesan baru di grup {group_name} "
+                    f"dari {sender}:\n\n{plaintext}"
+                )
+
+        except Exception as error:
+
+            print(f"[GROUP DECRYPTION ERROR] {error}")
+
+            QMessageBox.warning(
+                self,
+                "Decryption Error",
+                f"Gagal mendekripsi pesan grup dari {sender}:\n{error}"
+            )
+
+    # ----------------------------------
+    # Terima file grup
+    # ----------------------------------
+
+    def handle_group_file_received(
+        self,
+        group_id,
+        msg_id,
+        sender,
+        ciphertext
+    ):
+
+        group = self.groups.get(group_id)
+        group_name = group["name"] if group else "grup"
+
+        try:
+
+            shared_key = self.network_client.get_shared_key(sender)
+
+            if shared_key is None:
+
+                raise ValueError(
+                    f"Shared key dengan {sender} belum tersedia."
+                )
+
+            # Verifikasi ciphertext dengan mendekripsi file
+            file_name, file_data = self.file_encryption.decrypt_file(
+                ciphertext,
+                shared_key
+            )
+
+            file_name = Path(file_name).name
+
+            row_id = save_group_message(
+                group_id,
+                msg_id,
+                "file",
+                sender,
+                self.username,
+                ciphertext,
+                filename=file_name
+            )
+
+            file_id = f"g{row_id}"
+
+            self.pending_downloads[file_id] = {
+                "ciphertext": ciphertext,
+                "sender": sender,
+                "recipient": self.username,
+                "file_name": file_name
+            }
+
+            if self.chat_widget.current_group == group_id:
+
+                self.chat_widget.add_file_message(
+                    file_id,
+                    file_name,
+                    len(file_data),
+                    outgoing=False,
+                    sender=sender
+                )
+
+            else:
+
+                QMessageBox.information(
+                    self,
+                    "File Grup Baru",
+                    f"File baru di grup {group_name} "
+                    f"dari {sender}:\n{file_name}"
+                )
+
+            print(
+                f"[DATABASE] Incoming group file saved. ID: {file_id}"
+            )
+
+        except Exception as error:
+
+            print(f"[GROUP FILE RECEIVING ERROR] {error}")
+
+            QMessageBox.warning(
+                self,
+                "File Error",
+                f"Gagal menerima atau menyimpan file grup:\n{error}"
+            )
+
+    # ----------------------------------
+    # Riwayat grup
+    # ----------------------------------
+
+    def load_group_history(self, group_id):
+
+        group = self.groups.get(group_id)
+
+        if group is None:
+            return
+
+        try:
+
+            rows = get_group_messages(group_id)
+
+            self.chat_widget.clear_messages()
+
+            self.chat_widget.add_message(
+                f"Percakapan grup {group['name']} dimulai.",
+                outgoing=False
+            )
+
+            my_name = self.username.casefold()
+
+            # Satu pesan grup punya satu salinan per penerima.
+            # Kelompokkan per msg_id supaya ditampilkan sekali.
+            order = []
+            copies = {}
+
+            for row in rows:
+
+                is_sender = row["sender"].casefold() == my_name
+                is_recipient = row["recipient"].casefold() == my_name
+
+                if not is_sender and not is_recipient:
+                    continue
+
+                if row["msg_id"] not in copies:
+                    copies[row["msg_id"]] = []
+                    order.append(row["msg_id"])
+
+                copies[row["msg_id"]].append(row)
+
+            if order and not any(
+                self.network_client.get_shared_key(member) is not None
+                for member in self.group_other_members(group)
+            ):
+
+                self.chat_widget.add_message(
+                    "Menunggu pertukaran kunci untuk membuka riwayat grup.",
+                    outgoing=False
+                )
+
+                return
+
+            for msg_id in order:
+
+                self.show_group_history_item(copies[msg_id])
+
+        except Exception as error:
+
+            print("[DATABASE ERROR]", error)
+
+            QMessageBox.warning(
+                self,
+                "Database Error",
+                f"Gagal memuat riwayat grup:\n{error}"
+            )
+
+    def show_group_history_item(self, candidates):
+        """Tampilkan satu pesan grup memakai salinan pertama yang bisa dibuka."""
+
+        my_name = self.username.casefold()
+
+        for row in candidates:
+
+            outgoing = row["sender"].casefold() == my_name
+
+            # Kunci = shared key dengan pihak lawan pada salinan ini
+            counterparty = row["recipient"] if outgoing else row["sender"]
+
+            shared_key = self.network_client.get_shared_key(counterparty)
+
+            if shared_key is None:
+                continue
+
+            try:
+
+                if row["kind"] == "file":
+
+                    file_name, file_data = self.file_encryption.decrypt_file(
+                        row["ciphertext"],
+                        shared_key
+                    )
+
+                    file_id = f"g{row['id']}"
+
+                    self.pending_downloads[file_id] = {
+                        "ciphertext": row["ciphertext"],
+                        "sender": row["sender"],
+                        "recipient": row["recipient"],
+                        "file_name": file_name
+                    }
+
+                    self.chat_widget.add_file_message(
+                        file_id,
+                        file_name,
+                        len(file_data),
+                        outgoing=outgoing,
+                        sender=None if outgoing else row["sender"]
+                    )
+
+                else:
+
+                    plaintext = self.text_encryption.decrypt(
+                        row["ciphertext"],
+                        shared_key
+                    )
+
+                    self.chat_widget.add_message(
+                        plaintext,
+                        outgoing=outgoing,
+                        sender=None if outgoing else row["sender"]
+                    )
+
+                return
+
+            except Exception as error:
+
+                print(
+                    f"[GROUP HISTORY DECRYPTION ERROR] "
+                    f"Message ID {row['id']}: {error}"
+                )
+
+        self.chat_widget.add_message(
+            "[Pesan grup tidak dapat didekripsi]",
+            outgoing=False
+        )
+
+
+    # ==================================
     # STEGANOGRAPHY
     # ==================================
 
@@ -1289,6 +2276,11 @@ class MainWindow(QMainWindow):
         current_users = []
         for i in range(self.contact_list.count()):
             item = self.contact_list.item(i)
+
+            # Grup belum didukung untuk pengiriman gambar steganografi
+            if item.data(ROLE_KIND) == "group":
+                continue
+
             username = item.data(Qt.ItemDataRole.UserRole)
             if username and username.casefold() != self.username.casefold():
                 current_users.append(username)

@@ -5,11 +5,14 @@ from PySide6.QtCore import Qt
 
 class MessageBubble(QWidget):
 
-    def __init__(self, message, outgoing=False, parent=None):
+    def __init__(self, message, outgoing=False, parent=None, sender=None):
         super().__init__(parent)
 
         self.message = message
         self.outgoing = outgoing
+
+        # Nama pengirim, hanya dipakai pada pesan masuk di chat grup
+        self.sender = sender
 
         self.init_ui()
 
@@ -34,6 +37,15 @@ class MessageBubble(QWidget):
 
         bubble_layout = QVBoxLayout()
         bubble_layout.setContentsMargins(0, 0, 0, 0)
+        bubble_layout.setSpacing(3)
+
+        if self.sender and not self.outgoing:
+
+            sender_label = QLabel(self.sender)
+            sender_label.setObjectName("senderName")
+            sender_label.setTextFormat(Qt.TextFormat.PlainText)
+            bubble_layout.addWidget(sender_label)
+
         bubble_layout.addWidget(bubble)
 
         if self.outgoing:

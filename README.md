@@ -88,3 +88,28 @@ Setelah `python app.py` dijalankan:
 6. Cabut flashdisk, aplikasi harus terkunci otomatis.
 
 ---
+
+---
+
+## Chat Grup
+
+1. Pastikan semua calon anggota sudah login dan online.
+2. Klik tombol **+ Group** di sidebar, isi nama grup, centang anggota, lalu **Buat Grup**.
+3. Grup muncul di bagian atas daftar chat milik semua anggota. Pilih grup untuk mengirim pesan atau file.
+
+Cara kerja enkripsi grup:
+
+- Tiap pasangan pengguna sudah punya shared key (X25519 + HKDF).
+- Pesan teks grup dienkripsi per anggota dengan super enkripsi (Vigenere + AES-GCM), file grup dengan ChaCha20-Poly1305. Kuncinya adalah shared key antara pengirim dan anggota tersebut.
+- Server hanya menyimpan daftar anggota grup (`groups.json`, di folder server) dan meneruskan ciphertext. Server tidak pernah memegang kunci atau isi pesan.
+- Riwayat grup disimpan di tabel `group_messages` dalam bentuk ciphertext.
+
+Batasan:
+
+- Anggota harus online saat grup dibuat.
+- Anggota yang offline saat pesan dikirim tidak menerima pesan itu (server belum menyimpan pesan sementara). Status di bawah nama grup menampilkan siapa yang belum menerima.
+- Pengiriman gambar steganografi masih ke kontak pribadi saja.
+
+## Drag and Drop File
+
+Pilih kontak atau grup, lalu seret satu atau beberapa file dari Explorer ke jendela chat dan lepaskan. File dikirim seperti lewat tombol **Attach** (batas ukuran file tetap 700 KB). Folder diabaikan.

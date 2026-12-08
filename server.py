@@ -3,6 +3,9 @@ import socket
 import threading
 import json
 import base64
+import uuid
+
+from pathlib import Path
 
 
 HOST = "0.0.0.0"
@@ -19,6 +22,140 @@ PORT = 5000
 
 clients = {}
 clients_lock = threading.Lock()
+
+# ==================================
+# GROUP MANAGEMENT
+# ==================================
+
+# Server hanya menyimpan DAFTAR anggota grup, bukan isi pesan.
+# Isi pesan grup tetap dienkripsi di client, satu salinan per anggota
+# (memakai shared key pairwise yang sudah ada), lalu server meneruskannya.
+#
+# Struktur:
+# groups = {
+#     "a1b2c3d4e5f6": {
+#         "id": "a1b2c3d4e5f6",
+#         "name": "Kelompok Kripto",
+#         "owner": "Alice",
+#         "members": ["Alice", "Bob", "Carol"]
+#     }
+# }
+
+GROUPS_FILE = Path(__file__).resolve().parent / "groups.json"
+
+MAX_GROUP_NAME = 40
+MAX_GROUP_MEMBERS = 20
+
+groups = {}
+groups_lock = threading.Lock()
+
+
+def load_groups():
+
+    if not GROUPS_FILE.exists():
+        return
+
+    try:
+
+        data = json.loads(
+            GROUPS_FILE.read_text(encoding="utf-8")
+        )
+
+        if isinstance(data, dict):
+            groups.update(data)
+
+    except (OSError, ValueError):
+
+        print("[GROUPS] Failed to read groups.json, starting empty.")
+
+
+def save_groups():
+    # Panggil hanya saat memegang groups_lock.
+
+    try:
+
+        GROUPS_FILE.write_text(
+            json.dumps(groups, indent=2),
+            encoding="utf-8"
+        )
+
+    except OSError as error:
+
+        print(f"[GROUPS] Failed to save groups.json: {error}")
+
+
+def groups_for_user(username):
+
+    with groups_lock:
+
+        return [
+            dict(group)
+            for group in groups.values()
+            if username in group["members"]
+        ]
+
+
+def send_groups_to(username):
+
+    with clients_lock:
+        client = clients.get(username)
+
+    if client is None:
+        return
+
+    try:
+
+        send_json(client, {
+            "type": "groups",
+            "groups": groups_for_user(username)
+        })
+
+    except OSError:
+
+        print(f"[GROUPS] Failed to update groups for {username}.")
+
+
+def check_group_delivery(sender, recipient, group_id, msg_id):
+    """Kembalikan teks error, atau None jika pengiriman grup sah."""
+
+    if not isinstance(group_id, str):
+        return "Invalid group id"
+
+    if (
+        not isinstance(msg_id, str)
+        or not 1 <= len(msg_id) <= 64
+    ):
+        return "Invalid group message id"
+
+    with groups_lock:
+        group = groups.get(group_id)
+
+    if group is None:
+        return "Group not found"
+
+    if sender not in group["members"]:
+        return "You are not a member of this group"
+
+    if recipient not in group["members"]:
+        return f"{recipient} is not a member of this group"
+
+    return None
+
+
+def forward_payload(kind, sender, ciphertext, group_id, msg_id):
+
+    payload = {
+        "type": kind,
+        "sender": sender,
+        "ciphertext": ciphertext
+    }
+
+    if group_id is not None:
+        payload["group_id"] = group_id
+        payload["msg_id"] = msg_id
+
+    return payload
+
 
 # ==================================
 # ONLINE USER MANAGEMENT
@@ -215,6 +352,9 @@ def handle_client(client_socket, address):
                         "username": username
                     })
 
+                    # Kirim daftar grup yang diikuti pengguna ini
+                    send_groups_to(username)
+
                     # Perbarui daftar pengguna online untuk semua client
                     broadcast_online_users()
 
@@ -326,7 +466,7 @@ def handle_client(client_socket, address):
                     if (
                         not isinstance(ciphertext, str)
                         or not ciphertext.startswith("SM2:")
-                        or len(ciphertext) > 1_000_000
+                        or len(ciphertext) > 15_000_000
                     ):
 
                         send_json(client, {
@@ -335,6 +475,28 @@ def handle_client(client_socket, address):
                         })
 
                         continue
+
+                    # Pesan grup membawa group_id dan msg_id
+                    group_id = request.get("group_id")
+                    msg_id = request.get("msg_id")
+
+                    if group_id is not None:
+
+                        group_error = check_group_delivery(
+                            username,
+                            recipient,
+                            group_id,
+                            msg_id
+                        )
+
+                        if group_error:
+
+                            send_json(client, {
+                                "type": "error",
+                                "message": group_error
+                            })
+
+                            continue
 
                     with clients_lock:
 
@@ -351,11 +513,13 @@ def handle_client(client_socket, address):
 
                     try:
 
-                        send_json(recipient_client, {
-                            "type": "message",
-                            "sender": username,
-                            "ciphertext": ciphertext
-                        })
+                        send_json(recipient_client, forward_payload(
+                            "message",
+                            username,
+                            ciphertext,
+                            group_id,
+                            msg_id
+                        ))
 
                         send_json(client, {
                             "type": "sent",
@@ -364,6 +528,10 @@ def handle_client(client_socket, address):
 
                         print(
                             f"[MESSAGE] {username} -> {recipient}"
+                            + (
+                                f" (group {group_id})"
+                                if group_id is not None else ""
+                            )
                         )
 
                     except OSError:
@@ -402,13 +570,32 @@ def handle_client(client_socket, address):
                     if (
                         not isinstance(ciphertext, str)
                         or not ciphertext.startswith("SF1:")
-                        or len(ciphertext) > 1_000_000
+                        or len(ciphertext) > 15_000_000
                     ):
                         send_json(client, {
                             "type": "error",
                             "message": "Invalid encrypted file"
                         })
                         continue
+
+                    # File grup membawa group_id dan msg_id
+                    group_id = request.get("group_id")
+                    msg_id = request.get("msg_id")
+
+                    if group_id is not None:
+                        group_error = check_group_delivery(
+                            username,
+                            recipient,
+                            group_id,
+                            msg_id
+                        )
+
+                        if group_error:
+                            send_json(client, {
+                                "type": "error",
+                                "message": group_error
+                            })
+                            continue
 
                     with clients_lock:
                         recipient_client = clients.get(recipient)
@@ -421,11 +608,13 @@ def handle_client(client_socket, address):
                         continue
 
                     try:
-                        send_json(recipient_client, {
-                            "type": "file",
-                            "sender": username,
-                            "ciphertext": ciphertext
-                        })
+                        send_json(recipient_client, forward_payload(
+                            "file",
+                            username,
+                            ciphertext,
+                            group_id,
+                            msg_id
+                        ))
 
                         send_json(client, {
                             "type": "file_sent",
@@ -435,6 +624,10 @@ def handle_client(client_socket, address):
                         print(
                             f"[FILE] {username} -> {recipient} "
                             f"({len(ciphertext)} encrypted characters)"
+                            + (
+                                f" (group {group_id})"
+                                if group_id is not None else ""
+                            )
                         )
 
                     except OSError:
@@ -442,6 +635,128 @@ def handle_client(client_socket, address):
                             "type": "error",
                             "message": "Failed to deliver file"
                         })
+
+                # ==================================
+                # CREATE GROUP
+                # ==================================
+
+                elif request_type == "create_group":
+
+                    if username is None:
+
+                        send_json(client, {
+                            "type": "error",
+                            "message": "Register before creating a group"
+                        })
+
+                        continue
+
+                    group_name = request.get("name")
+                    requested_members = request.get("members")
+
+                    if (
+                        not isinstance(group_name, str)
+                        or not 1 <= len(group_name.strip()) <= MAX_GROUP_NAME
+                    ):
+
+                        send_json(client, {
+                            "type": "error",
+                            "message": (
+                                f"Group name must contain "
+                                f"1-{MAX_GROUP_NAME} characters"
+                            )
+                        })
+
+                        continue
+
+                    if (
+                        not isinstance(requested_members, list)
+                        or not all(
+                            isinstance(member, str)
+                            for member in requested_members
+                        )
+                    ):
+
+                        send_json(client, {
+                            "type": "error",
+                            "message": "Invalid group members"
+                        })
+
+                        continue
+
+                    # Pembuat grup selalu menjadi anggota pertama
+                    members = [username]
+
+                    for member in requested_members:
+
+                        member = member.strip()
+
+                        if member and member not in members:
+                            members.append(member)
+
+                    if len(members) < 2:
+
+                        send_json(client, {
+                            "type": "error",
+                            "message": "A group needs at least 2 members"
+                        })
+
+                        continue
+
+                    if len(members) > MAX_GROUP_MEMBERS:
+
+                        send_json(client, {
+                            "type": "error",
+                            "message": (
+                                f"A group can have at most "
+                                f"{MAX_GROUP_MEMBERS} members"
+                            )
+                        })
+
+                        continue
+
+                    with clients_lock:
+
+                        offline_members = [
+                            member
+                            for member in members
+                            if member not in clients
+                        ]
+
+                    if offline_members:
+
+                        send_json(client, {
+                            "type": "error",
+                            "message": (
+                                "Users not online: "
+                                + ", ".join(offline_members)
+                            )
+                        })
+
+                        continue
+
+                    group_id = uuid.uuid4().hex[:12]
+
+                    with groups_lock:
+
+                        groups[group_id] = {
+                            "id": group_id,
+                            "name": group_name.strip(),
+                            "owner": username,
+                            "members": members
+                        }
+
+                        save_groups()
+
+                    print(
+                        f"[GROUP] {username} created "
+                        f"'{group_name.strip()}' ({group_id}): "
+                        f"{', '.join(members)}"
+                    )
+
+                    # Beri tahu semua anggota yang sedang online
+                    for member in members:
+                        send_groups_to(member)
 
                 # ==================================
                 # UNKNOWN REQUEST
@@ -503,6 +818,8 @@ def start_server():
         1
     )
 
+    load_groups()
+
     server.bind((HOST, PORT))
     server.listen()
 
@@ -510,6 +827,7 @@ def start_server():
     print("       SECURE MESSENGER SERVER     ")
     print("===================================")
     print(f"Server running on port {PORT}")
+    print(f"Groups loaded: {len(groups)}")
     print("Waiting for connections...\n")
 
     try:

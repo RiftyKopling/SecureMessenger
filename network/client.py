@@ -35,6 +35,11 @@ class MessengerClient(QObject):
 
     users_updated = Signal(list)
 
+    # Grup: daftar grup, pesan teks grup, file grup
+    groups_updated = Signal(list)
+    group_message_received = Signal(str, str, str, str)  # group_id, msg_id, sender, ciphertext
+    group_file_received = Signal(str, str, str, str)     # group_id, msg_id, sender, ciphertext
+
     error_occurred = Signal(str)
     disconnected = Signal()
 
@@ -341,7 +346,7 @@ class MessengerClient(QObject):
         if (
             not isinstance(encrypted_file, str)
             or not encrypted_file.startswith("SF1:")
-            or len(encrypted_file) > 1_000_000
+            or len(encrypted_file) > 15_000_000
         ):
             self.error_occurred.emit("Invalid encrypted file.")
             return False
@@ -350,6 +355,70 @@ class MessengerClient(QObject):
             "type": "file",
             "recipient": recipient,
             "ciphertext": encrypted_file
+        })
+
+    # ==================================
+    # GROUP
+    # ==================================
+
+    def create_group(self, name, members):
+
+        if not isinstance(name, str) or not name.strip():
+            self.error_occurred.emit("Nama grup tidak valid.")
+            return False
+
+        return self.send_json({
+            "type": "create_group",
+            "name": name.strip(),
+            "members": list(members)
+        })
+
+    def send_group_message(
+        self,
+        group_id,
+        msg_id,
+        recipient,
+        ciphertext
+    ):
+        # Satu salinan ciphertext per anggota (kunci pairwise berbeda).
+
+        if (
+            not isinstance(ciphertext, str)
+            or not ciphertext.startswith("SM2:")
+        ):
+            self.error_occurred.emit("Invalid encrypted message.")
+            return False
+
+        return self.send_json({
+            "type": "message",
+            "recipient": recipient,
+            "ciphertext": ciphertext,
+            "group_id": group_id,
+            "msg_id": msg_id
+        })
+
+    def send_group_file(
+        self,
+        group_id,
+        msg_id,
+        recipient,
+        encrypted_file
+    ):
+
+        if (
+            not isinstance(encrypted_file, str)
+            or not encrypted_file.startswith("SF1:")
+            or len(encrypted_file) > 15_000_000
+        ):
+            self.error_occurred.emit("Invalid encrypted file.")
+            return False
+
+        return self.send_json({
+            "type": "file",
+            "recipient": recipient,
+            "ciphertext": encrypted_file,
+            "group_id": group_id,
+            "msg_id": msg_id
         })
 
     # ==================================
@@ -456,11 +525,23 @@ class MessengerClient(QObject):
 
             sender = response.get("sender", "")
             ciphertext = response.get("ciphertext", "")
+            group_id = response.get("group_id")
 
-            self.message_received.emit(
-                sender,
-                ciphertext
-            )
+            if group_id is not None:
+
+                self.group_message_received.emit(
+                    str(group_id),
+                    str(response.get("msg_id", "")),
+                    sender,
+                    ciphertext
+                )
+
+            else:
+
+                self.message_received.emit(
+                    sender,
+                    ciphertext
+                )
 
         elif response_type == "sent":
 
@@ -473,8 +554,22 @@ class MessengerClient(QObject):
             sender = response.get("sender", "")
             ciphertext = response.get("ciphertext", "")
 
+            group_id = response.get("group_id")
+
             if isinstance(sender, str) and isinstance(ciphertext, str):
-                self.file_received.emit(sender, ciphertext)
+
+                if group_id is not None:
+
+                    self.group_file_received.emit(
+                        str(group_id),
+                        str(response.get("msg_id", "")),
+                        sender,
+                        ciphertext
+                    )
+
+                else:
+
+                    self.file_received.emit(sender, ciphertext)
 
         elif response_type == "file_sent":
 
@@ -498,6 +593,21 @@ class MessengerClient(QObject):
                 print("[DEBUG CLIENT] Emitting users:", valid_users)
 
                 self.users_updated.emit(valid_users)
+
+        elif response_type == "groups":
+
+            group_list = response.get("groups", [])
+
+            if isinstance(group_list, list):
+
+                self.groups_updated.emit([
+                    group
+                    for group in group_list
+                    if isinstance(group, dict)
+                    and isinstance(group.get("id"), str)
+                    and isinstance(group.get("name"), str)
+                    and isinstance(group.get("members"), list)
+                ])
 
         elif response_type == "error":
 

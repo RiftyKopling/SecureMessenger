@@ -1,4 +1,7 @@
 
+from pathlib import Path
+from functools import partial
+
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -11,7 +14,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
 )
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer
 
 from ui.widgets.message_bubble import MessageBubble
 
@@ -26,7 +29,12 @@ class ChatWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
+        # Percakapan aktif: kontak (chat pribadi) ATAU grup
         self.current_contact = None
+        self.current_group = None
+
+        # Terima file yang di-drag lalu di-drop ke jendela chat
+        self.setAcceptDrops(True)
 
         self.init_ui()
 
@@ -106,6 +114,18 @@ class ChatWidget(QWidget):
 
         main_layout.addWidget(self.chat_scroll)
 
+        # Penanda area drop, tampil hanya saat file di-drag ke jendela
+        self.drop_overlay = QLabel(
+            "Lepaskan file di sini untuk mengirim",
+            self
+        )
+        self.drop_overlay.setObjectName("dropOverlay")
+        self.drop_overlay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.drop_overlay.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
+        self.drop_overlay.hide()
+
         # ==================================
         # MESSAGE INPUT
         # ==================================
@@ -123,6 +143,10 @@ class ChatWidget(QWidget):
         attach_button.setObjectName("attachButton")
         attach_button.setFixedSize(90, 48)
 
+        attach_button.setToolTip(
+            "Pilih file, atau drag and drop file ke jendela chat"
+        )
+
         attach_button.clicked.connect(
             self.select_file
         )
@@ -135,6 +159,9 @@ class ChatWidget(QWidget):
             "Write a secure message..."
         )
         self.message_input.setFixedHeight(48)
+
+        # Drop file harus dikirim sebagai file, bukan ditempel sebagai teks path
+        self.message_input.setAcceptDrops(False)
 
         self.message_input.returnPressed.connect(
             self.send_message
@@ -312,14 +339,53 @@ class ChatWidget(QWidget):
                 font-size: 10px;
             }
 
+            QLabel#senderName {
+                color: #60a5fa;
+                background-color: transparent;
+                font-size: 11px;
+                font-weight: bold;
+                padding-left: 4px;
+            }
+
+            QLabel#dropOverlay {
+                background-color: rgba(29, 78, 216, 0.22);
+                color: #bfdbfe;
+                border: 2px dashed #3b82f6;
+                border-radius: 14px;
+                font-size: 16px;
+                font-weight: bold;
+            }
+
         """)
 
     # ==================================
     # CONTACT MANAGEMENT
     # ==================================
 
+    def has_target(self):
+
+        return bool(self.current_contact or self.current_group)
+
+    def set_group(self, group_id, name):
+
+        self.current_contact = None
+        self.current_group = group_id
+
+        self.contact_name.setText(f"👥  {name}")
+        self.contact_status.setText(
+            "●  Waiting for connection"
+        )
+
+        self.clear_messages()
+
+        self.add_message(
+            f"Percakapan grup {name} dimulai.",
+            outgoing=False
+        )
+
     def set_contact(self, name):
 
+        self.current_group = None
         self.current_contact = name
 
         if name:
@@ -365,11 +431,12 @@ class ChatWidget(QWidget):
             scrollbar.maximum()
         )
 
-    def add_message(self, text, outgoing=False):
+    def add_message(self, text, outgoing=False, sender=None):
 
         bubble = MessageBubble(
             message=text,
-            outgoing=outgoing
+            outgoing=outgoing,
+            sender=sender
         )
 
         self.message_layout.insertWidget(
@@ -388,7 +455,8 @@ class ChatWidget(QWidget):
         file_id,
         file_name,
         file_size,
-        outgoing=False
+        outgoing=False,
+        sender=None
     ):
 
         container = QWidget()
@@ -458,7 +526,9 @@ class ChatWidget(QWidget):
 
             bubble_layout.addWidget(download_button)
 
-            status = QLabel("File diterima")
+            status = QLabel(
+                f"File dari {sender}" if sender else "File diterima"
+            )
 
         else:
 
@@ -507,7 +577,7 @@ class ChatWidget(QWidget):
 
         text = self.message_input.text().strip()
 
-        if not text or not self.current_contact:
+        if not text or not self.has_target():
             return
 
         self.add_message(
@@ -525,7 +595,7 @@ class ChatWidget(QWidget):
 
     def select_file(self):
 
-        if not self.current_contact:
+        if not self.has_target():
             return
 
         file_path, _ = QFileDialog.getOpenFileName(
@@ -539,3 +609,82 @@ class ChatWidget(QWidget):
             return
 
         self.file_selected.emit(file_path)
+
+    # ==================================
+    # DRAG AND DROP FILE
+    # ==================================
+
+    @staticmethod
+    def dropped_file_paths(mime_data):
+        """Ambil path file lokal dari data drag. Folder diabaikan."""
+
+        if not mime_data.hasUrls():
+            return []
+
+        paths = []
+
+        for url in mime_data.urls():
+
+            if not url.isLocalFile():
+                continue
+
+            path = Path(url.toLocalFile())
+
+            if path.is_file():
+                paths.append(str(path))
+
+        return paths
+
+    def show_drop_overlay(self, visible):
+
+        if visible:
+            self.drop_overlay.setGeometry(self.chat_scroll.geometry())
+            self.drop_overlay.raise_()
+
+        self.drop_overlay.setVisible(visible)
+
+    def dragEnterEvent(self, event):
+
+        if (
+            self.has_target()
+            and self.dropped_file_paths(event.mimeData())
+        ):
+            event.acceptProposedAction()
+            self.show_drop_overlay(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+
+        if (
+            self.has_target()
+            and self.dropped_file_paths(event.mimeData())
+        ):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+
+        self.show_drop_overlay(False)
+        event.accept()
+
+    def dropEvent(self, event):
+
+        self.show_drop_overlay(False)
+
+        paths = self.dropped_file_paths(event.mimeData())
+
+        if not paths or not self.has_target():
+            event.ignore()
+            return
+
+        event.acceptProposedAction()
+
+        # Kirim setelah dropEvent selesai, supaya dialog error
+        # tidak menahan aplikasi sumber (misalnya Explorer).
+        for path in paths:
+            QTimer.singleShot(
+                0,
+                partial(self.file_selected.emit, path)
+            )
