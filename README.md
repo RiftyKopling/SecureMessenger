@@ -37,7 +37,7 @@ python -c "import cv2; print(hasattr(cv2, 'face'))"
 
 Output harus `True`.
 
-## Struktur Folder (ringkas)
+## Struktur Folder
 
 ```text
 ProyekKripto/
@@ -114,5 +114,4 @@ Seret satu atau beberapa file dari Explorer ke jendela chat. Folder diabaikan. B
 
 - `dev_mode`: untuk pengembangan tanpa dongle/kamera, tambahkan `"dev_mode": true` ke `config/device_config.json`. **Harus `false` saat demo.**
 - Jangan commit `config/identity_keys/`, `data/*.db`, `models/*.yml`, `dataset/`, `dongle.key`, atau `keys.enc`.
-- Protokol lama di `docs/PROTOCOL.md` belum sinkron dengan implementasi sekarang (masih menyebut WebSocket/Fernet). Rujukan implementasi adalah `docs/penjelasan_proyek.md` dan kode di `src/`.
-- File legacy tidak dihapus permanen, tetapi dipindahkan ke `_archive/`. Panduan AI (`AGENTS.md`, `CLAUDE.md`) sudah dihapus dari repo sesuai permintaan.
+
