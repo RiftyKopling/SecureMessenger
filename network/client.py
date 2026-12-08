@@ -346,7 +346,7 @@ class MessengerClient(QObject):
         if (
             not isinstance(encrypted_file, str)
             or not encrypted_file.startswith("SF1:")
-            or len(encrypted_file) > 1_000_000
+            or len(encrypted_file) > 15_000_000
         ):
             self.error_occurred.emit("Invalid encrypted file.")
             return False
@@ -408,7 +408,7 @@ class MessengerClient(QObject):
         if (
             not isinstance(encrypted_file, str)
             or not encrypted_file.startswith("SF1:")
-            or len(encrypted_file) > 1_000_000
+            or len(encrypted_file) > 15_000_000
         ):
             self.error_occurred.emit("Invalid encrypted file.")
             return False

@@ -24,7 +24,7 @@ class FileEncryption:
 
     # Batas sementara karena server menerima JSON line maksimal 1.000.000 karakter.
     # Ukuran ini memberi ruang untuk Base64, metadata nama file, dan tag autentikasi.
-    MAX_FILE_SIZE = 700 * 1024
+    MAX_FILE_SIZE = 10 * 700 * 1024
 
     KEY_INFO = b"SecureMessenger:File:v1"
     AAD = b"SecureMessenger:File:v1"

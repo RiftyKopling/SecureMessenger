@@ -466,7 +466,7 @@ def handle_client(client_socket, address):
                     if (
                         not isinstance(ciphertext, str)
                         or not ciphertext.startswith("SM2:")
-                        or len(ciphertext) > 1_000_000
+                        or len(ciphertext) > 15_000_000
                     ):
 
                         send_json(client, {
@@ -570,7 +570,7 @@ def handle_client(client_socket, address):
                     if (
                         not isinstance(ciphertext, str)
                         or not ciphertext.startswith("SF1:")
-                        or len(ciphertext) > 1_000_000
+                        or len(ciphertext) > 15_000_000
                     ):
                         send_json(client, {
                             "type": "error",
