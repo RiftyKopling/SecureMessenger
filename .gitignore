@@ -1,8 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environment
+venv/
 env/
-dataset/
-config.json
-trainer.yml
-CLAUDE.md
-penjelasan_proyek.md
-AGENTS.md
-PROTOCOL.md
+.env/
+
+# Local database
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
+# IDE
+.vscode/
+.idea/
+
+models
+
+config
