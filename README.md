@@ -115,3 +115,10 @@ Seret satu atau beberapa file dari Explorer ke jendela chat. Folder diabaikan. B
 - `dev_mode`: untuk pengembangan tanpa dongle/kamera, tambahkan `"dev_mode": true` ke `config/device_config.json`. **Harus `false` saat demo.**
 - Jangan commit `config/identity_keys/`, `data/*.db`, `models/*.yml`, `dataset/`, `dongle.key`, atau `keys.enc`.
 
+##
+Anggota Kelompok 4:
+1. Raihan natawangsa (123240120) 
+2. Muhammad Rifty Alfattah (123240093)
+3. Fiernaz Ingga Pratama (123240128)
+4. Joeseca Daniel (123240007)
+5. Ricky Muhammad Haruniansyah (123240126)
