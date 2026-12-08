@@ -204,24 +204,6 @@ ProyekKripto/
 ├── scripts/
 │   ├── setup_dongle.py                  # sekali daftarkan flashdisk
 │   └── train_wajah.py                   # sekali latih model wajah
-├── tests/
-│   ├── test_crypto.py
-│   ├── test_blockchain.py
-│   ├── test_dongle_monitor.py
-│   ├── test_face_verification.py
-│   ├── test_file_encryption.py
-│   └── test_network.py
-├── _archive/                            # file lama/legacy (tidak digunakan langsung oleh main.py)
-│   ├── AGENTS.md
-│   ├── CLAUDE.md
-│   ├── app.py
-│   ├── trainer.yml
-│   ├── config.json
-│   ├── config/text_message.key
-│   ├── req.txt
-│   ├── setup_dongle.py (asal)
-│   ├── train_wajah.py (asal root)
-│   └── test_*.py (asumsi untuk referensi)
 ├── models/
 │   ├── face_model.yml
 │   └── face_labels.json
@@ -278,24 +260,3 @@ Bagian ini ditulis jujur agar batas sistem jelas.
 - **config/device_config.json** berisi kunci turunan dari dongle + serial; **jangan** menyimpan `dev_mode: true` untuk demo (harus `false`).
 - **_archive**: Folder berisi file-file legacy yang tidak lagi langsung dipakai oleh `main.py`. File di dalamnya masih tersimpan pada disk, tetapi tidak di-track git (kecuali untuk kepentingan backup/sejarah).
 - **Sumber kode** sekarang berada di `src/` (paket Python). Semua import di dalamnya menggunakan awalan `src.` (misal: `from src.security.dongle import verify_dongle`).
-
-## 11. CHANGELOG (ringkasan perubahan terbaru)
-
-```
-v1.1 – Refactor struktur folder (2026-12-08)
-- Membuat paket `src/` (database, network, security, ui) dan memindahkan semua modul sumber daya di sana.
-- Mengupdate semua import path menjadi `from src.xxx import ...`.
-- Memindahkan `server.py` ke direktori `server/` agar bisa dijalankan mandiri di Ubuntu.
-- Mengarsipkan file lama/legacy ke `_archive/` (AGENTS.md, CLAUDE.md, app.py, trainer.yml, config.json, dll.).
-- Menggabungkan `req.txt` ke dalam `requirements.txt` dan mengeliminasi duplikat.
-- Memperbarui `.gitignore` untuk mengabaikan `__pycache__/`, `data/*.db`, `config/identity_keys/`, `dongle.key`, `models/*.yml`, `dataset/`, dan `_archive/`.
-- Memindahkan skrip pendukung (`setup_dongle.py`, `train_wajah.py`) ke `scripts/`.
-- Struktur dokumentasi diperbarui di `docs/` dan `README.md` sesuai layout baru.
-- Semua file sistem dan data runtime (`models/`, `dataset/`, `data/`) disimpan di lokasi asli.
-
-v1.0 – State awal proyek (sebelum refactor)
-- Struktur awal sesuai `penjelasan_proyek.md` dengan file-file tersebar di root.
-- File AI (`AGENTS.md`, `CLAUDE.md`) masih di root.
-- Tidak ada paket `src/` maupun direktori `_archive/`.
-- Import menggunakan path relativ yang kini sudah diupdate.
-```

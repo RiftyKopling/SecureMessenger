@@ -50,9 +50,7 @@ ProyekKripto/
 ├── models/                  # face_model.yml, face_labels.json
 ├── dataset/user1/           # foto wajah (5-10 foto)
 ├── data/                    # secure_messenger.db
-├── tests/                   # test_*.py
-├── docs/                    # penjelasan_proyek.md, PROTOCOL.md
-└── _archive/                # file legacy, tidak dipakai main.py
+└── docs/                    # penjelasan_proyek.md, PROTOCOL.md
 ```
 
 Detail lengkap ada di `docs/penjelasan_proyek.md` bagian 7.
