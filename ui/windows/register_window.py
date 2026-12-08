@@ -715,6 +715,7 @@ class RegisterWindow(QDialog):
         # tapi tetap terlihat di background (tidak di-hide).
         self.camera_window = CameraWidget(self.created_display_name, None)
         self.camera_window.setWindowTitle("Face Enrollment")
+        self.camera_window.resize(1000, 720)
         self.camera_window.setWindowModality(Qt.WindowModality.ApplicationModal)
 
         # Hubungkan sinyal enrollment_completed SATU KALI saja.
